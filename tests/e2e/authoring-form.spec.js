@@ -754,7 +754,7 @@ test.describe('Vale while editing', () => {
     await page.keyboard.press('Control+End')
     await page.keyboard.type(' We will delve into it.')
 
-    const field = page.locator('.authoring-field', { has: body })
+    const field = page.locator('[data-druxt-field="body"]')
     await expect(field.getByTestId('vale-findings')).toContainText('Decipher.AiTells', {
       timeout: 60000,
     })
@@ -772,7 +772,7 @@ test.describe('Vale while editing', () => {
 
     const title = page.getByTestId('field-input').first()
     await title.fill('A very short title')
-    const field = page.locator('.authoring-field', { has: title })
+    const field = page.locator('[data-druxt-field="title"]')
     await expect(field.getByTestId('vale-finding-warning')).toContainText('Decipher.Very', {
       timeout: 60000,
     })
