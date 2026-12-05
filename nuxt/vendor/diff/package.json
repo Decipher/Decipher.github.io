@@ -13,6 +13,7 @@
       "require": "./dist/index.ssr.js",
       "import": "./dist/index.esm.js"
     },
+    "./lib/*": "./dist/lib/*",
     "./components/*": "./dist/components/*"
   },
   "main": "dist/index.ssr.js",
