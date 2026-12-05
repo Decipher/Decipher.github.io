@@ -58,9 +58,18 @@ const BACKEND_PATHS = [
 ];
 const FILES_PATH = /^\/sites\/[^/]+\/files(\/|$)/;
 const EDIT_PATH = /^\/(node|media|taxonomy\/term|comment|user)\/[^/]+\/(edit|delete|revisions|translations|devel|layout)(\/|$)/;
+function claimedBySite(path, except = []) {
+  const subject = String(path || "").split("?")[0];
+  return except.some((rule) => {
+    if (rule instanceof RegExp) return rule.test(subject);
+    const prefix = String(rule).replace(/\/+$/, "");
+    return subject === prefix || subject.startsWith(`${prefix}/`);
+  });
+}
 function shouldProxy(path, options = {}) {
   const subject = String(path || "").split("?")[0];
   if (!subject) return false;
+  if (claimedBySite(subject, options.except || [])) return false;
   if (isAdminPath(subject, options.paths || ADMIN_PATHS)) return true;
   if (EDIT_PATH.test(subject)) return true;
   if (FILES_PATH.test(subject)) return true;
@@ -238,4 +247,4 @@ const NuxtModule = function(moduleOptions = {}) {
   this.addServerMiddleware(createProxy(options));
 };
 
-export { ADMIN_PATHS, BACKEND_PATHS, DEFAULTS, EDIT_PATH, FILES_PATH, MODES, backendPath, createProxy, NuxtModule as default, downstreamHeaders, isAdminPath, proxyEntry, readerProtocol, resolveMode, resolveOptions, rewriteCookie, rewriteLocation, shouldProxy, upstreamHeaders };
+export { ADMIN_PATHS, BACKEND_PATHS, DEFAULTS, EDIT_PATH, FILES_PATH, MODES, backendPath, claimedBySite, createProxy, NuxtModule as default, downstreamHeaders, isAdminPath, proxyEntry, readerProtocol, resolveMode, resolveOptions, rewriteCookie, rewriteLocation, shouldProxy, upstreamHeaders };
