@@ -122,8 +122,10 @@ jobs:
       # Prose-quality lint for README.md - see .vale.ini for scoping/exceptions.
       - name: Install Vale
         run: |
-          vale_version="3.17.1"
-          vale_sha256="db947f89f2292e6a0381a61de155f6a5f5cb4cb460ca178ea412ef605559cefd"
+          # The same release Drupal and the browser run: see vale-release.env.
+          . ./vale-release.env
+          vale_version="$VALE_VERSION"
+          vale_sha256="$VALE_SHA256_Linux_64_bit"
           curl -sL --max-time 60 "https://github.com/vale-cli/vale/releases/download/v${vale_version}/vale_${vale_version}_Linux_64-bit.tar.gz" -o /tmp/vale.tar.gz
           echo "${vale_sha256}  /tmp/vale.tar.gz" | sha256sum -c - || { echo "vale checksum mismatch" >&2; exit 1; }
           sudo tar -xzf /tmp/vale.tar.gz -C /usr/local/bin vale
