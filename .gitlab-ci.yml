@@ -216,8 +216,8 @@ build:
   stage: build
   script:
     # Validate and install Composer dependencies.
-    # Not --strict: the consumer_node_preview commit pin is deliberate, and strict
-    # mode fails on the warning it raises.
+    # Not --strict: the drupal/druxt dev branch pin is deliberate, for the fixes
+    # after 1.3.1, and strict mode fails on the warning it raises.
     - cd drupal && composer validate && composer install --no-interaction --no-progress
 
     # Install Nuxt dependencies. Not `npm run build`/`generate` - Druxt
