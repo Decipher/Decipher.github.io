@@ -153,6 +153,15 @@
             {{ heldImages(resource).join(', ') }}
           </p>
 
+          <!-- What Vale found in it while it was written. Advice: the save decides. -->
+          <p
+            v-if="valeSummary(resource)"
+            class="ml-6 font-mono text-[0.6875rem] text-muted"
+            :data-testid="`cart-vale-${resource.id}`"
+          >
+            Vale: {{ valeSummary(resource) }}
+          </p>
+
           <p
             v-if="dependsOn(resource).length"
             class="ml-6 font-mono text-[0.6875rem] text-muted"
@@ -481,6 +490,26 @@ export default {
   },
 
   methods: {
+    /**
+     * Vale's findings for a staged entry, by severity, such as "2 warnings".
+     *
+     * From the last time its text was checked in this visit. Vale checks text
+     * as it is typed, so an entry staged in an earlier visit has no count.
+     */
+    valeSummary(resource) {
+      const counts = this.$store.getters['vale/entry'](resource.type, resource.id)
+      const parts = []
+      for (const [severity, many] of [
+        ['error', 'errors'],
+        ['warning', 'warnings'],
+        ['suggestion', 'suggestions'],
+      ]) {
+        if (counts[severity]) parts.push(`${counts[severity]} ${counts[severity] === 1 ? severity : many}`)
+      }
+      if (counts.unchecked) parts.push('not checked')
+      return parts.join(', ')
+    },
+
     /** What this change cannot be sent without, named rather than by id. */
     dependsOn(resource) {
       const map = dependencyMap(this.resources)

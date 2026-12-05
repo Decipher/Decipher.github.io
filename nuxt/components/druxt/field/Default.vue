@@ -83,6 +83,7 @@
       <!-- Rich text -->
       <AuthoringWysiwyg
         v-else-if="isTypeWysiwyg"
+        ref="wysiwyg"
         v-model="richText"
         :format="richTextFormat"
         :upload="uploadTarget"
@@ -162,6 +163,18 @@
         :placeholder="placeholder"
         :class="controlClass"
         data-testid="field-textarea"
+      />
+
+      <!-- What Vale says about the text while it is written, before any save. -->
+      <AuthoringValeFindings
+        v-if="valeFormat && authoringForm"
+        :text="valeText"
+        :format="valeFormat"
+        :entity-type="authoringForm.type"
+        :entity-id="authoringForm.uuid"
+        :field="schema.id"
+        :langcode="valeLangcode"
+        @alerts="onValeAlerts"
       />
 
       <p v-if="schema.description" class="mt-1.5 text-sm text-muted">{{ schema.description }}</p>
@@ -279,6 +292,12 @@ export default {
   },
 
   methods: {
+    /** Mark Vale's findings in the editor, for formatted text. */
+    onValeAlerts(alerts) {
+      const editor = this.$refs.wysiwyg
+      if (editor && typeof editor.markFindings === 'function') editor.markFindings(alerts)
+    },
+
     /**
      * Attach what rendered HTML cannot carry.
      *
@@ -408,6 +427,30 @@ export default {
 
     richTextFormat() {
       return (this.model || {}).format || undefined
+    },
+
+    /**
+     * How Vale reads this field: formatted text as HTML, prose typed into a
+     * plain box as text, and anything else not at all. The same split the
+     * Vale module makes when it checks a save.
+     */
+    valeFormat() {
+      if (this.isTypeWysiwyg) return 'html'
+      if (this.isTypeInput && !this.isMultiple && this.schema.type === 'string_textfield') return 'txt'
+      if (this.schema.type === 'string_textarea') return 'txt'
+      return null
+    },
+
+    valeText() {
+      if (this.isTypeWysiwyg) return this.richText
+      return typeof this.model === 'string' ? this.model : ''
+    },
+
+    valeLangcode() {
+      const form = this.authoringForm
+      const resource = (form && (form.value || form.original)) || {}
+      const attributes = (resource.data || resource).attributes || {}
+      return attributes.langcode || 'und'
     },
 
     /** Bytes chosen for this field in this browser and not yet uploaded. */

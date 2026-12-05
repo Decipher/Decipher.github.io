@@ -41,6 +41,13 @@
     if (settings.backend.token) headers.Authorization = 'Bearer ' + settings.backend.token
     return fetch(backendUrl(path), { headers: headers }).then(function (response) {
       if (!response.ok) throw new Error(path + ': HTTP ' + response.status)
+      // A backend without the Vale module, or behind something that answers
+      // every path, says 200 with a page. Only the module's answer will do.
+      var contentType = response.headers.get('content-type') || ''
+      var expected = type === 'text' ? 'text/plain' : 'zip'
+      if (contentType.indexOf(expected) === -1) {
+        throw new Error(path + ': ' + (contentType || 'no content type'))
+      }
       return type === 'text' ? response.text() : response.arrayBuffer()
     })
   }
