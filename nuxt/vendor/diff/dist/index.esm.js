@@ -66,6 +66,28 @@ const similarity = (a, b) => {
 };
 const sideText = (resource, key) => Object.values(fieldMap(resource)).map((f) => f && f[key] || "").join(" ");
 const PAIR_THRESHOLD = 0.4;
+const MOVE_THRESHOLD = 0.8;
+const inOrder = (pairs) => {
+  const order = pairs.map((pair, index2) => ({ ...pair, index: index2 })).sort((a, b) => a.to - b.to);
+  const runs = order.map(() => 1);
+  const prior = order.map(() => -1);
+  let end = 0;
+  for (let i = 0; i < order.length; i += 1) {
+    for (let j = 0; j < i; j += 1) {
+      if (order[j].from < order[i].from && runs[j] + 1 > runs[i]) {
+        runs[i] = runs[j] + 1;
+        prior[i] = j;
+      }
+    }
+    if (runs[i] > runs[end])
+      end = i;
+  }
+  const kept = new Set();
+  for (let at = order.length ? end : -1; at >= 0; at = prior[at]) {
+    kept.add(order[at].index);
+  }
+  return kept;
+};
 const mergePair = (removed, added) => {
   const rf = fieldMap(removed);
   const af = fieldMap(added);
@@ -99,9 +121,20 @@ const normaliseDiff = (document) => {
   const byId = index(document);
   const blocks = [];
   const uuidOf = (resource) => String(resource.id || "").split(":")[0];
-  const push = (resource, refMeta, depth, fields, status) => {
+  const sideUuids = (resource) => {
+    const rel = resource.relationships || {};
+    const idOf = (key) => ((rel[key] || {}).data || {}).id || null;
+    const side = sideOf(resource.id);
+    const fallback = uuidOf(resource);
+    return {
+      left: idOf("left") || (side === "added" ? null : fallback),
+      right: idOf("right") || (side === "removed" ? null : fallback)
+    };
+  };
+  const push = (resource, refMeta, depth, fields, status, uuids) => {
     blocks.push({
       uuid: uuidOf(resource),
+      uuids: uuids || sideUuids(resource),
       depth,
       refStatus: refMeta.status || "same",
       status,
@@ -120,15 +153,36 @@ const normaliseDiff = (document) => {
     const removed = items.filter((it) => it.side === "removed");
     const taken = new Set();
     const pairFor = new Map();
+    const moved = new Set();
+    const claim = (it, match, isMove) => {
+      taken.add(match);
+      pairFor.set(it, match);
+      if (isMove)
+        moved.add(it);
+    };
     for (const it of items) {
       if (it.side !== "added")
         continue;
       const match = removed.find((r) => !taken.has(r) && (r.meta.field || null) === (it.meta.field || null) && r.meta.left_delta === it.meta.right_delta && similarity(sideText(r.res, "left"), sideText(it.res, "right")) >= PAIR_THRESHOLD);
-      if (match) {
-        taken.add(match);
-        pairFor.set(it, match);
-      }
+      if (match)
+        claim(it, match, false);
     }
+    for (const it of items) {
+      if (it.side !== "added" || pairFor.has(it))
+        continue;
+      const match = removed.find((r) => !taken.has(r) && (r.meta.field || null) === (it.meta.field || null) && similarity(sideText(r.res, "left"), sideText(it.res, "right")) >= MOVE_THRESHOLD);
+      if (match)
+        claim(it, match, false);
+    }
+    const paired = [...pairFor.entries()];
+    const held = inOrder(paired.map(([add, rem]) => ({
+      from: rem.meta.left_delta,
+      to: add.meta.right_delta
+    })));
+    paired.forEach(([add], index2) => {
+      if (!held.has(index2))
+        moved.add(add);
+    });
     for (const it of items) {
       if (it.side === "removed" && taken.has(it))
         continue;
@@ -136,13 +190,18 @@ const normaliseDiff = (document) => {
         const rem = pairFor.get(it);
         const merged = mergePair(rem.res, it.res);
         const changed = merged.filter((f) => f.status !== "same");
+        const isMove = moved.has(it);
         const refMeta = {
-          status: "same",
+          status: isMove ? "moved" : "same",
           field: it.meta.field,
           left_delta: rem.meta.left_delta,
           right_delta: it.meta.right_delta
         };
-        push(it.res, refMeta, depth, changed, changed.length ? "changed" : "same");
+        const status = isMove ? "moved" : changed.length ? "changed" : "same";
+        push(it.res, refMeta, depth, changed, status, {
+          left: sideUuids(rem.res).left,
+          right: sideUuids(it.res).right
+        });
         children(it.res, depth + 1);
         continue;
       }
@@ -168,10 +227,13 @@ const normaliseDiff = (document) => {
       if (b.fromDelta > gone.fromDelta && (!succ || b.fromDelta < succ.fromDelta))
         succ = b;
     }
-    if (pred)
+    if (pred) {
       gone.placeAfter = pred.uuid;
-    else if (succ)
+      gone.placeUuids = pred.uuids;
+    } else if (succ) {
       gone.placeBefore = succ.uuid;
+      gone.placeUuids = succ.uuids;
+    }
   }
   return {
     blocks,
@@ -188,12 +250,13 @@ const wordDiff = (left, right) => {
   const split = (s) => String(s).match(/\S+\s*/g) || [];
   const a = split(left);
   const b = split(right);
+  const same = (x, y) => x === y || x.trim() === y.trim();
   const n = a.length;
   const m = b.length;
   const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
   for (let i2 = n - 1; i2 >= 0; i2 -= 1) {
     for (let j2 = m - 1; j2 >= 0; j2 -= 1) {
-      dp[i2][j2] = a[i2] === b[j2] ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
+      dp[i2][j2] = same(a[i2], b[j2]) ? dp[i2 + 1][j2 + 1] + 1 : Math.max(dp[i2 + 1][j2], dp[i2][j2 + 1]);
     }
   }
   const runs = [];
@@ -207,8 +270,8 @@ const wordDiff = (left, right) => {
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      push("=", a[i]);
+    if (same(a[i], b[j])) {
+      push("=", b[j]);
       i += 1;
       j += 1;
     } else if (dp[i + 1][j] >= dp[i][j + 1]) {
@@ -303,16 +366,100 @@ const condenseRuns = (runs, context = 60) => runs.map((run, idx) => {
   };
 });
 const looksLikeMarkup = (value) => /^\s*<[a-z]/i.test(String(value));
+const readableWord = (word) => {
+  let text = String(word || "");
+  text = text.replace(/\]\([^)\s]*\)/g, "");
+  text = text.replace(/^[[`*_~>#]+/, "").replace(/[`*_~]+$/, "");
+  text = text.replace(/^[|-]+$/, "");
+  return text;
+};
+const readableWords = (words2) => (words2 || []).map(readableWord).filter((word) => /[\p{L}\p{N}]/u.test(word));
+const trailingRemovals = (tokens, from) => {
+  const rest = tokens.slice(from);
+  if (!rest.every((token) => token.type === "-" || !token.word))
+    return [];
+  return rest.filter((token) => token.type === "-" && token.word && !token.block).map((token) => token.text);
+};
+const anchorUuid = (block, side = "right") => {
+  if (!block)
+    return null;
+  const uuids = block.placeUuids || block.uuids;
+  if (uuids)
+    return uuids[side] || null;
+  return block.uuid || null;
+};
+function words(value) {
+  return String(value == null ? "" : value).split(/(\s+)/).filter((part) => part !== "");
+}
+function changedRegion(before, after) {
+  const from = words(before);
+  const to = words(after);
+  let head = 0;
+  while (head < from.length && head < to.length && from[head] === to[head])
+    head += 1;
+  let tail = 0;
+  while (tail < from.length - head && tail < to.length - head && from[from.length - 1 - tail] === to[to.length - 1 - tail]) {
+    tail += 1;
+  }
+  return {
+    head: from.slice(0, head),
+    removed: from.slice(head, from.length - tail),
+    added: to.slice(head, to.length - tail),
+    tail: tail ? from.slice(from.length - tail) : []
+  };
+}
+function diffLines(before, after, { context = 6 } = {}) {
+  const region = changedRegion(before, after);
+  if (!region.removed.length && !region.added.length)
+    return null;
+  const lead = region.head.slice(-context * 2);
+  const trail = region.tail.slice(0, context * 2);
+  const elidedStart = region.head.length > lead.length;
+  const elidedEnd = region.tail.length > trail.length;
+  const join = (parts) => parts.join("");
+  const wrap = (middle) => {
+    if (!middle.length)
+      return null;
+    return `${elidedStart ? "..." : ""}${join(lead)}${join(middle)}${join(trail)}${elidedEnd ? "..." : ""}`;
+  };
+  return {
+    removed: wrap(region.removed),
+    added: wrap(region.added),
+    lead: join(lead),
+    trail: join(trail)
+  };
+}
+function isLong(value, limit = 120) {
+  return String(value == null ? "" : value).length > limit;
+}
+
+const pin = (value) => Math.min(100, Math.max(0, value || 0));
+const MIN_HEIGHT = 0.6;
+const placeMarks = (boxes, total, minHeight = MIN_HEIGHT) => {
+  if (!total)
+    return [];
+  return (boxes || []).map((box) => ({
+    top: pin((box.top || 0) / total * 100),
+    height: Math.min(Math.max(pin((box.height || 0) / total * 100), minHeight), 100)
+  }));
+};
+const placeViewport = (at, shown, total) => {
+  if (!total)
+    return { top: 0, height: 0 };
+  return { top: pin(at / total * 100), height: pin(shown / total * 100) };
+};
 
 const diffTokens = (diff) => {
   const out = [];
   for (const run of wordDiff(diff.left, diff.right)) {
+    const block = run.type === "-" && /\n/.test(run.text);
     for (const piece of run.text.match(/\S+|\s+/g) || []) {
       if (/^\s+$/.test(piece))
         continue;
       out.push({
         type: run.type,
         text: piece,
+        block,
         word: piece.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase()
       });
     }
@@ -348,16 +495,26 @@ const mark = (root, diff) => {
     return;
   const words = renderedWords(root);
   const edits = new Map();
+  const matches = (token, rw) => token.type !== "-" && token.word === rw.word;
+  const blocks = new Set();
   let p = 0;
   for (const rw of words) {
     let scan = p;
+    let skipped = 0;
     const removed = [];
-    while (scan < tokens.length && scan - p < LOOKAHEAD && tokens[scan].word !== rw.word) {
-      if (tokens[scan].type === "-" && tokens[scan].word)
-        removed.push(tokens[scan].text);
+    while (scan < tokens.length && skipped < LOOKAHEAD && !matches(tokens[scan], rw)) {
+      if (tokens[scan].type === "-") {
+        if (tokens[scan].word) {
+          if (tokens[scan].block)
+            blocks.add(scan);
+          else
+            removed.push(tokens[scan].text);
+        }
+      } else
+        skipped += 1;
       scan += 1;
     }
-    if (scan >= tokens.length || scan - p >= LOOKAHEAD || tokens[scan].word !== rw.word)
+    if (scan >= tokens.length || skipped >= LOOKAHEAD || !matches(tokens[scan], rw))
       continue;
     const token = tokens[scan];
     if (token.type === "+" || removed.length) {
@@ -372,11 +529,13 @@ const mark = (root, diff) => {
     }
     p = scan + 1;
   }
+  const removedBlocks = [...blocks].sort((a, b) => a - b).map((index) => tokens[index].text);
+  const trailing = [...removedBlocks, ...trailingRemovals(tokens, p)];
   const bridgeable = (s) => !/[\p{L}\p{N}]/u.test(s);
   const del = (words2) => {
     const el = document.createElement("del");
     el.className = "v-diff-del";
-    el.textContent = `${words2.join(" ")} `;
+    el.textContent = `${readableWords(words2).join(" ")} `;
     return el;
   };
   for (const [node, list] of edits) {
@@ -421,6 +580,11 @@ const mark = (root, diff) => {
     }
     frag.appendChild(document.createTextNode(value.slice(cursor)));
     node.parentNode.replaceChild(frag, node);
+  }
+  if (trailing.length) {
+    const el = del(trailing);
+    el.className = "v-diff-del v-diff-del--trailing";
+    root.appendChild(el);
   }
 };
 const apply = (el, diff) => {
@@ -474,4 +638,4 @@ const NuxtModule = function(moduleOptions = {}) {
   }
 };
 
-export { DEFAULTS, changedFields, condenseRuns, NuxtModule as default, directive as diffDirective, groupRuns, label, looksLikeMarkup, normaliseDiff, resolveOptions, wordDiff };
+export { DEFAULTS, anchorUuid, changedFields, changedRegion, condenseRuns, NuxtModule as default, directive as diffDirective, diffLines, groupRuns, isLong, label, looksLikeMarkup, normaliseDiff, placeMarks, placeViewport, readableWord, readableWords, resolveOptions, trailingRemovals, wordDiff, words };

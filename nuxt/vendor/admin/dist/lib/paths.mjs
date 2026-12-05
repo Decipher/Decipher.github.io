@@ -63,9 +63,34 @@ export const EDIT_PATH =
   /^\/(node|media|taxonomy\/term|comment|user)\/[^/]+\/(edit|delete|revisions|translations|devel|layout)(\/|$)/
 
 /** Whether a request is Drupal's to answer. */
+/**
+ * Whether the site renders this path itself.
+ *
+ * A rule is a path prefix, matched by segment like every other prefix here, or
+ * a regular expression where a prefix is too blunt.
+ *
+ * @param {string} path - The request path.
+ * @param {Array<string|RegExp>} [except] - What the site claims back.
+ * @returns {boolean} Whether to leave it to the site.
+ */
+export function claimedBySite(path, except = []) {
+  const subject = String(path || '').split('?')[0]
+  return except.some((rule) => {
+    if (rule instanceof RegExp) return rule.test(subject)
+    const prefix = String(rule).replace(/\/+$/, '')
+    return subject === prefix || subject.startsWith(`${prefix}/`)
+  })
+}
+
 export function shouldProxy(path, options = {}) {
   const subject = String(path || '').split('?')[0]
   if (!subject) return false
+  // What the site says is its own, before anything else. The proxy takes
+  // whole prefixes, `/user` among them, because a login form posting to
+  // another origin sets its cookie there. A site that renders its own profile
+  // pages needs `/user/2` back without giving up `/user/login`, and only the
+  // site knows which of Drupal's paths it renders.
+  if (claimedBySite(subject, options.except || [])) return false
   if (isAdminPath(subject, options.paths || ADMIN_PATHS)) return true
   if (EDIT_PATH.test(subject)) return true
   if (FILES_PATH.test(subject)) return true
