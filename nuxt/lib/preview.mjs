@@ -44,7 +44,7 @@ export function previewMode(query) {
 }
 
 /**
- * The entity in a preview document, as the deck's components take it.
+ * The entity in a preview document, as DruxtEntity takes it.
  *
  * @param {object} document - A JSON:API document with a single resource.
  * @returns {object|null} The resource, or null when the document holds none.
