@@ -29,6 +29,8 @@ import { previewEntity, previewMode, previewPath } from '../lib/preview.mjs'
  * cookie is the browser's.
  */
 export default {
+  layout: 'preview',
+
   data: () => ({
     entity: null,
     message: 'Loading the preview.',
