@@ -258,6 +258,10 @@ test_generate:
     - cd drupal
     - .devtools/assemble
     - .devtools/provision
+    # The committed content, through the Vale a save uses. Fails on an
+    # error-level finding, so prose that reached the repository without a save,
+    # such as exported files edited by hand, is still checked.
+    - vendor/bin/drush -r web vale:lint
     - .devtools/start
     - cd ../nuxt
     - npm install

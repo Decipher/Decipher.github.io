@@ -236,6 +236,13 @@ jobs:
         working-directory: drupal
         run: .devtools/provision
 
+      # The committed content, through the Vale a save uses. Fails on an
+      # error-level finding, so prose that reached the repository without a
+      # save, such as exported files edited by hand, is still checked.
+      - name: Check the content's prose with Vale
+        working-directory: drupal
+        run: vendor/bin/drush -r web vale:lint
+
       - name: Start backend
         working-directory: drupal
         run: .devtools/start

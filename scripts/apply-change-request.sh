@@ -71,6 +71,15 @@ cd drupal
 ./.devtools/session-baseline
 
 ./.devtools/apply-change-request "$DOCUMENT"
+
+# Every opted-in field of every entity, as it now stands, through the same Vale
+# a save uses. Saving already checks what the request touched; this also stops
+# content that reached the repository some other way, such as exported files
+# edited by hand. An error-level finding fails the request before anything is
+# exported or committed.
+log "Checking the prose with Vale."
+vendor/bin/drush -r web vale:lint
+
 ./.devtools/session-export
 
 cd "$REPO_ROOT"
