@@ -1,35 +1,20 @@
 <template>
-  <div class="deck" :data-theme="theme" data-testid="preview">
-    <div class="deck-stage">
-      <p v-if="message" class="deck-sub deck-preview__message" data-testid="preview-message">{{ message }}</p>
-      <div v-else-if="entity" class="deck-frame deck-frame--fit">
-        <!--
-          Through DruxtEntity, as the deck renders a slide, with the store
-          holding the preview document so nothing is fetched twice and the
-          saved version never shows through.
-        -->
-        <DruxtEntity
-          v-if="entity.type === 'node--slide'"
-          :type="entity.type"
-          :uuid="entity.id"
-          :mode="mode"
-          :wrapper="{}"
-        >
-          <template #default="{ entity: rendered }">
-            <DeckSlide :entity="rendered || entity" :deck="[entity]" :theme="theme" preview />
-          </template>
-        </DruxtEntity>
-        <DruxtEntity v-else :type="entity.type" :uuid="entity.id" :mode="mode" />
-      </div>
-    </div>
+  <div class="mx-auto w-full max-w-5xl px-6 py-8" data-testid="preview">
+    <p v-if="message" class="text-muted" data-testid="preview-message">{{ message }}</p>
+    <!--
+      Through DruxtEntity, as the site renders a node, with the store holding
+      the preview document so nothing is fetched twice and the saved version
+      never shows through. Inside a preview scope, so the node draws its own
+      title and offers no edit control: the draft is being edited elsewhere.
+    -->
+    <AuthoringPreviewScope v-else-if="entity">
+      <DruxtEntity :type="entity.type" :uuid="entity.id" :mode="mode" />
+    </AuthoringPreviewScope>
   </div>
 </template>
 
 <script>
 import { previewEntity, previewMode, previewPath } from '../lib/preview.mjs'
-
-/** Where the presenter's theme choice is kept, shared with the deck. */
-const THEME_KEY = 'deck.theme'
 
 /**
  * A node as it is in Drupal's edit form, before it is saved.
@@ -44,13 +29,12 @@ const THEME_KEY = 'deck.theme'
  * cookie is the browser's.
  */
 export default {
-  layout: 'deck',
+  layout: 'preview',
 
   data: () => ({
     entity: null,
     message: 'Loading the preview.',
     mode: 'default',
-    theme: 'light',
   }),
 
   head() {
@@ -59,12 +43,6 @@ export default {
   },
 
   async mounted() {
-    try {
-      const stored = window.localStorage.getItem(THEME_KEY)
-      if (stored === 'dark' || stored === 'light') this.theme = stored
-    } catch {
-      // No storage, no remembered theme.
-    }
     this.mode = previewMode(this.$route.query)
     const path = previewPath(window.location.hash)
     if (!path) {

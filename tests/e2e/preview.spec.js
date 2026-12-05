@@ -4,22 +4,21 @@ import { expect, test } from '@playwright/test'
 
 import { appReady, isolateFromPublishedSessions } from './isolate.js'
 
-const UUID = '753b6c4b-7684-4d69-8650-1ca4ab6af08a'
-const PATH = `/jsonapi/node/slide/${UUID}/preview`
+const UUID = '166e2739-f5e9-4d87-a050-b8bb17130f6e'
+const PATH = `/jsonapi/node/article/${UUID}/preview`
 
-/** A slide as the preview document carries it, with a title nobody has saved. */
+/** An article as the preview document carries it, with a title nobody has saved. */
 function draft(title) {
   return {
     jsonapi: { version: '1.0' },
     data: {
-      type: 'node--slide',
+      type: 'node--article',
       id: UUID,
       attributes: {
         title,
-        field_order: 3,
-        field_layout: 'bullets',
         body: {
-          value: '<ul><li>A point that is still being written.</li></ul>',
+          value: '<p>A paragraph that is still being written.</p>',
+          processed: '<p>A paragraph that is still being written.</p>',
           format: 'basic_html',
         },
       },
@@ -51,11 +50,9 @@ test.describe('the node preview', () => {
     })
     await page.goto(`/preview?vm=default#${PATH}`)
     await appReady(page)
-    await expect(page.getByTestId('deck-slide')).toHaveAttribute('data-layout', 'bullets')
-    await expect(page.getByTestId('deck-slide')).toContainText('A title nobody saved yet')
-    await expect(page.getByTestId('deck-slide')).toContainText(
-      'A point that is still being written.'
-    )
+    const preview = page.getByTestId('preview')
+    await expect(preview.getByTestId('entity-label')).toHaveText('A title nobody saved yet')
+    await expect(preview).toContainText('A paragraph that is still being written.')
     // No editing controls in a preview: the draft is already being edited elsewhere.
     await expect(page.getByTestId('authoring-login-trigger')).toHaveCount(0)
     expect(asked).toEqual(['application/vnd.api+json'])
