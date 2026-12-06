@@ -474,6 +474,33 @@ test.describe('the edit form', () => {
     expect(staged.filter((r) => r.type === 'taxonomy_term--tags')).toHaveLength(1)
   })
 
+  test('opening the form offers the view modes the backend has', async ({ page }) => {
+    await stubBackend(page)
+    // Registered after the stub, so it answers first: a mode the build's copy of
+    // the configuration does not know, which can only have come from Drupal.
+    await page.route(`${BACKEND}/jsonapi/entity_view_display/entity_view_display**`, (route) =>
+      route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': 'application/vnd.api+json',
+          'access-control-allow-origin': '*',
+        },
+        body: JSON.stringify({
+          data: ['default', 'teaser', 'live_only'].map((mode) => ({
+            type: 'entity_view_display--entity_view_display',
+            id: `node.article.${mode}`,
+            attributes: { targetEntityType: 'node', bundle: 'article', mode },
+          })),
+        }),
+      })
+    )
+    await openForm(page)
+
+    await expect(
+      page.getByTestId('authoring-view').locator('option[value="live_only"]')
+    ).toHaveCount(1)
+  })
+
   test('an image is held until there is somewhere to send it', async ({ page }) => {
     const writes = await stubBackend(page)
     await openForm(page)
