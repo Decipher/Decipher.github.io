@@ -1,7 +1,7 @@
 # Vendored: @druxt-contrib/ckeditor
 
 Built from `druxt/druxt-ckeditor`, branch `feature/1-ckeditor-module`, commit
-`dcd7a6545c67`.
+`6c88f62843ce`.
 
 Vendored rather than installed because the package is not published yet. A
 dependency on the branch it lives on would be a private host in a public

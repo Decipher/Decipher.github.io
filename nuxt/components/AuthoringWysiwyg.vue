@@ -134,7 +134,10 @@ export default {
     uploadOptions() {
       return {
         backendUrl: this.backendUrl,
-        token: (this.$druxtIce.auth && this.$druxtIce.auth.token) || null,
+        // The Druxt client sends to the connected backend with the signed-in
+        // token. With no backend the inline-edit layer refuses every request
+        // it gets, so there is no client to give, and the image is held.
+        request: (this.backendUrl && (this.$druxt || {}).axios) || null,
         resourceType: (this.upload || {}).resourceType,
         field: (this.upload || {}).field,
         // Where the bytes go when they cannot go to Drupal yet.
@@ -243,7 +246,7 @@ export default {
             ...editorPlugins(namespace),
             // Always: it is what makes Drupal's own markup survive a round trip.
             DrupalImageCompatibility,
-            ...(this.uploadOptions ? [imageUploadAdapter(this.uploadOptions)] : []),
+            ...(this.uploadOptions ? [imageUploadAdapter(() => this.uploadOptions)] : []),
           ],
           // What appears when an image is selected. Left empty, CKEditor warns
           // `widget-toolbar-no-items` and a selected image offers nothing at
