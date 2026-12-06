@@ -185,7 +185,7 @@ foreach ($document['resources'] as $resource) {
     if (!$entity->hasField($field)) {
       continue;
     }
-    $entity->set($field, $value);
+    $entity->set($field, \DecipheredDevTools\attribute_value($entity, $field, $value));
   }
 
   $deferred = [];

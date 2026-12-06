@@ -9,7 +9,8 @@
  * lib/change-request-conflicts.php about each one, in Drupal, without applying
  * or saving anything, so the content and its Tome export are left alone:
  *
- * - made from the content as it is: no conflict;
+ * - made from the content as it is, in the shape JSON:API gives it: no
+ *   conflict;
  * - a field the request changes now holds something else: a conflict;
  * - a relationship now points somewhere else: a conflict;
  * - the entity is gone: a conflict.
@@ -39,8 +40,19 @@ if (!$ids) {
   throw new \RuntimeException('The site has no article to check against.');
 }
 $node = \Drupal\node\Entity\Node::load(reset($ids));
-$body = $node->get('body')->first()->getValue();
 $tags = array_map(static fn ($term) => ['type' => 'taxonomy_term--tags', 'id' => $term->uuid()], $node->get('field_tags')->referencedEntities());
+
+// What the frontend snapshots is the node's JSON:API document, so read the
+// same one: a summary of NULL, a computed processed body, path's own record,
+// and "Authored on" as a date rather than the number Drupal stores.
+$response = \Drupal::service('http_kernel')->handle(
+  \Symfony\Component\HttpFoundation\Request::create('/jsonapi/node/article/' . $node->uuid()),
+  \Symfony\Component\HttpKernel\HttpKernelInterface::SUB_REQUEST,
+);
+if ($response->getStatusCode() !== 200) {
+  throw new \RuntimeException('JSON:API did not return the article: ' . $response->getStatusCode());
+}
+$resource = json_decode($response->getContent(), TRUE)['data'];
 
 $request = static fn (array $before, ?string $id = NULL) => [
   'version' => 2,
@@ -51,17 +63,20 @@ $request = static fn (array $before, ?string $id = NULL) => [
     'meta' => ['before' => $before],
   ]],
 ];
-$current = [
-  'title' => $node->label(),
-  'body' => ['value' => $body['value'], 'format' => $body['format'], 'summary' => $body['summary'] ?? ''],
-  'field_tags' => ['data' => $tags],
-  'uid' => ['data' => ['type' => 'user--user', 'id' => $node->getOwner()->uuid()]],
-];
+// Every field the edit form offers, as JSON:API has it.
+$current = array_intersect_key($resource['attributes'], array_flip(['title', 'body', 'path', 'created', 'status', 'promote', 'sticky', 'field_canonical_url']))
+  + array_intersect_key($resource['relationships'], array_flip(['field_tags', 'uid', 'field_image']));
+$older = (new \DateTimeImmutable($current['created']))->modify('-1 day')->format(DATE_RFC3339);
 
 $cases = [
   'made from the content as it is' => [$request($current), []],
   'a changed title' => [$request(['title' => $node->label() . ' (older)'] + $current), ['title']],
   'a changed body' => [$request(['body' => ['value' => '<p>Older.</p>'] + $current['body']] + $current), ['body']],
+  'a changed authored on date' => [$request(['created' => $older] + $current), ['created']],
+  'a body with no summary, against one that has one' => [
+    $request(['body' => ['summary' => NULL] + $current['body']] + $current),
+    ($current['body']['summary'] ?? NULL) === NULL ? [] : ['body'],
+  ],
   'changed tags' => [$request(['field_tags' => ['data' => [...$tags, ['type' => 'taxonomy_term--tags', 'id' => '00000000-0000-0000-0000-000000000000']]]] + $current), ['field_tags']],
   'a deleted entity' => [$request($current, '00000000-0000-0000-0000-000000000001'), ['no longer exists']],
   'an edit that does not say what it changed from' => [
@@ -101,6 +116,13 @@ foreach ($pairs as $name => [$was, $now, $same]) {
   echo ($ok ? 'ok    ' : 'FAIL  ') . 'relationship, ' . $name . PHP_EOL;
   $failed += $ok ? 0 : 1;
 }
+
+// The apply reads attributes through the same helper. "Authored on" arrives as
+// a date, and Drupal stores a number: set() alone would store the string.
+$date = '2026-01-02T03:04:05+00:00';
+$ok = \DecipheredDevTools\attribute_value($node, 'created', $date) === strtotime($date);
+echo ($ok ? 'ok    ' : 'FAIL  ') . 'an authored on date is read as the number Drupal stores' . PHP_EOL;
+$failed += $ok ? 0 : 1;
 
 if ($failed) {
   throw new \RuntimeException($failed . ' conflict check(s) failed.');

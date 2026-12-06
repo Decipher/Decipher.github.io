@@ -18,6 +18,8 @@ declare(strict_types=1);
 
 namespace DecipheredDevTools;
 
+use Drupal\Core\Entity\FieldableEntityInterface;
+
 /**
  * Lists the conflicts in a change request, empty when there are none.
  *
@@ -61,12 +63,10 @@ function change_request_conflicts(array $document): array {
       }
       $current = $entity->get($field);
       if (in_array($current->getFieldDefinition()->getType(), ['entity_reference', 'file', 'image'], TRUE)) {
-        // A relationship: compare which entities it points at, in order.
-        $data = is_array($was) && array_key_exists('data', $was) ? $was['data'] : $was;
-        $items = $data === NULL ? [] : (array_is_list((array) $data) ? (array) $data : [$data]);
-        // Which entities it points at, in order, with the alt and title text
-        // an image carries. Someone changing only an image's alt text is a
-        // change too, and the request would put the old text back.
+        // A relationship: which entities it points at, in order, with the alt
+        // and title text an image carries. Someone changing only an image's
+        // alt text is a change too, and the request would put the old text
+        // back.
         $then = relationship_from_request($was);
         $now = [];
         foreach ($current as $item) {
@@ -80,10 +80,10 @@ function change_request_conflicts(array $document): array {
         }
         continue;
       }
-      // Through the same set() the apply uses, so both sides are normalised
-      // alike. A clone, so the entity itself is never touched.
+      // Read the way the apply reads it, then through the same set(), so both
+      // sides are normalised alike. A clone, so the entity is never touched.
       $probe = clone $entity;
-      $probe->set($field, $was);
+      $probe->set($field, attribute_value($entity, $field, $was));
       if (!$probe->get($field)->equals($current)) {
         $conflicts[] = sprintf('%s %s: %s changed since this edit began.', $resource['type'], $resource['id'], $field);
       }
@@ -128,3 +128,31 @@ function relationship_from_values(array $items): array {
   ], $items));
 }
 
+/**
+ * An attribute's value as JSON:API sends it, in the form set() takes.
+ *
+ * Most values are the same either way. A timestamp is not: JSON:API sends
+ * "Authored on" as an RFC 3339 date, and Drupal stores a number. JSON:API's
+ * own serializer reads it back, so a request means what a PATCH would.
+ *
+ * @param \Drupal\Core\Entity\FieldableEntityInterface $entity
+ *   The entity the value is for.
+ * @param string $field
+ *   The field's name.
+ * @param mixed $value
+ *   The attribute's value in the request.
+ *
+ * @return mixed
+ *   The value to pass to set().
+ */
+function attribute_value(FieldableEntityInterface $entity, string $field, mixed $value): mixed {
+  if ($value === NULL) {
+    return NULL;
+  }
+  $definition = $entity->getFieldDefinition($field);
+  $resource_type = \Drupal::service('jsonapi.resource_type.repository')->get($entity->getEntityTypeId(), $entity->bundle());
+  return \Drupal::service('jsonapi.serializer')->denormalize($value, $definition->getClass(), 'api_json', [
+    'field_definition' => $definition,
+    'resource_type' => $resource_type,
+  ]);
+}
