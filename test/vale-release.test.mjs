@@ -105,3 +105,10 @@ test('the files are written under the version, and older versions go', () => {
     fs.rmSync(staticDir, { recursive: true, force: true })
   }
 })
+
+test('only CI insists on a local Drupal for the browser build', async () => {
+  const { mustHaveDrupal } = await import('../scripts/vale-browser.mjs')
+  assert.equal(mustHaveDrupal({ CI: 'true' }), true)
+  assert.equal(mustHaveDrupal({ VALE_BROWSER_REQUIRED: '1' }), true)
+  assert.equal(mustHaveDrupal({}), false)
+})

@@ -68,10 +68,14 @@ export function wasmFileIn(names) {
   return names.find((name) => /(^|\/)vale(-min)?\.wasm$/.test(name)) || null
 }
 
+/** How long a download may stall, and how big it may be. */
+export const DOWNLOAD_TIMEOUT_MS = 120000
+export const DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
+
 /** GET over HTTPS, following redirects. Node 16 builds the site, so no fetch. */
 function get(url, redirects = 5) {
   return new Promise((resolve, reject) => {
-    https
+    const request = https
       .get(url, (response) => {
         const { statusCode, headers } = response
         if (statusCode >= 300 && statusCode < 400 && headers.location && redirects > 0) {
@@ -85,17 +89,33 @@ function get(url, redirects = 5) {
           return
         }
         const chunks = []
-        response.on('data', (chunk) => chunks.push(chunk))
+        let size = 0
+        response.on('data', (chunk) => {
+          size += chunk.length
+          if (size > DOWNLOAD_MAX_BYTES) {
+            request.destroy(new Error(`${url}: larger than ${DOWNLOAD_MAX_BYTES} bytes`))
+            return
+          }
+          chunks.push(chunk)
+        })
         response.on('end', () => resolve(Buffer.concat(chunks)))
         response.on('error', reject)
       })
       .on('error', reject)
+    request.setTimeout(DOWNLOAD_TIMEOUT_MS, () => {
+      request.destroy(new Error(`${url}: no answer for ${DOWNLOAD_TIMEOUT_MS / 1000} seconds`))
+    })
   })
+}
+
+/** The SHA-256 of some bytes, as hex. */
+export function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex')
 }
 
 async function download(asset) {
   const bytes = await get(asset.url)
-  const actual = createHash('sha256').update(bytes).digest('hex')
+  const actual = sha256(bytes)
   if (actual !== asset.sha256) {
     throw new Error(
       `Digest mismatch for ${asset.name}: expected ${asset.sha256}, got ${actual}. ` +
@@ -121,11 +141,28 @@ export function rulesFromDrupal({ drupalDir = path.join(ROOT, 'drupal') } = {}) 
     $out['styles'] = $zip === NULL ? NULL : base64_encode($zip);
     echo json_encode($out);
   `
-  const output = execFileSync(
-    path.join(drupalDir, 'vendor', 'bin', 'drush'),
-    ['-r', path.join(drupalDir, 'web'), 'php:eval', php],
-    { cwd: drupalDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
-  )
+  let output
+  try {
+    output = execFileSync(
+      path.join(drupalDir, 'vendor', 'bin', 'drush'),
+      ['-r', path.join(drupalDir, 'web'), 'php:eval', php],
+      {
+        cwd: drupalDir,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    )
+  } catch (error) {
+    const detail = String(error.stderr || error.message)
+      .trim()
+      .split('\n')
+      .slice(-5)
+      .join('\n')
+    throw new Error(`Drush could not read the Vale module's settings:\n${detail}`, {
+      cause: error,
+    })
+  }
   const rules = JSON.parse(output.slice(output.indexOf('{')))
   if (!Object.keys(rules.config).length) {
     throw new Error('The Vale module gave no browser configuration. Is the site provisioned?')
@@ -151,6 +188,9 @@ export function writeBrowserFiles({ dir, release, asset, wasm, loader, rules }) 
     sha256: asset.sha256,
     languages: Object.keys(rules.config).sort(),
     styles: Boolean(rules.styles),
+    // The unpacked module's own digest, so a later build can trust the copy
+    // already here only if it is still exactly what was downloaded.
+    wasmSha256: sha256(wasm),
   }
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
@@ -169,22 +209,54 @@ export function removeOtherVersions(staticDir, version) {
   return removed
 }
 
+/**
+ * Whether a missing Drupal stops the build, or only leaves Vale out of it.
+ *
+ * CI and the Pages build always have a provisioned site, so there it is an
+ * error. On a laptop the backend can be DDEV, Lando or a remote BASE_URL with
+ * no Drush here; the site still builds, without Vale in the browser.
+ */
+export function mustHaveDrupal(env = process.env) {
+  return Boolean(env.CI) || env.VALE_BROWSER_REQUIRED === '1'
+}
+
 async function main() {
   const release = readRelease()
   const asset = wasmAsset(release)
   const dir = path.join(STATIC_DIR, release.VALE_VERSION)
 
-  // The engine is 22 MB, so keep the one already here when it is the same build.
+  // The rules first: without a site to ask, there is nothing worth downloading.
+  let rules
+  try {
+    rules = rulesFromDrupal()
+  } catch (error) {
+    if (mustHaveDrupal()) throw error
+    console.warn(
+      `[vale] Left out of this build, as there is no local Drupal to ask: ${error.message}`
+    )
+    return
+  }
+
+  // The engine is 22 MB, so keep the one already here when it is the same
+  // build and its bytes are still the ones that were checked.
   const manifestFile = path.join(dir, 'manifest.json')
   const previous = fs.existsSync(manifestFile)
     ? JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
     : null
-  let wasm
-  let loader
-  if (previous && previous.sha256 === asset.sha256) {
-    wasm = fs.readFileSync(path.join(dir, 'vale.wasm'))
-    loader = fs.readFileSync(path.join(dir, 'wasm_exec.js'))
-  } else {
+  let wasm = null
+  let loader = null
+  if (previous && previous.sha256 === asset.sha256 && previous.wasmSha256) {
+    try {
+      const kept = fs.readFileSync(path.join(dir, 'vale.wasm'))
+      if (sha256(kept) === previous.wasmSha256) {
+        wasm = kept
+        loader = fs.readFileSync(path.join(dir, 'wasm_exec.js'))
+      }
+    } catch {
+      // Missing or unreadable: download it again.
+    }
+  }
+  if (!wasm) {
     console.log(`[vale] Downloading ${asset.name}.`)
     const archive = await download(asset)
     const unpack = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-wasm-'))
@@ -208,7 +280,6 @@ async function main() {
     }
   }
 
-  const rules = rulesFromDrupal()
   const manifest = writeBrowserFiles({ dir, release, asset, wasm, loader, rules })
   removeOtherVersions(STATIC_DIR, release.VALE_VERSION)
   console.log(

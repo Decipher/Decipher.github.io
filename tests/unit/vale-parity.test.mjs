@@ -38,6 +38,7 @@ function get(url, redirects = 5) {
         const chunks = []
         response.on('data', (chunk) => chunks.push(chunk))
         response.on('end', () => resolve(Buffer.concat(chunks)))
+        response.on('error', reject)
       })
       .on('error', reject)
   })
@@ -119,8 +120,14 @@ function binaryAlerts(binary, config, text, format) {
   return format === 'html' ? alerts.map((a) => ({ ...a, Line: a.Line - 1 })) : alerts
 }
 
+// The level decides whether Drupal refuses the save, and the match is where
+// the editor puts the mark, so both have to agree too.
 const key = (alerts) =>
-  alerts.map((a) => `${a.Line}:${a.Span[0]}-${a.Span[1]} ${a.Check} ${a.Message}`).sort()
+  alerts
+    .map(
+      (a) => `${a.Line}:${a.Span[0]}-${a.Span[1]} ${a.Severity} ${a.Check} ${a.Match} ${a.Message}`
+    )
+    .sort()
 
 const FIXTURES = [
   [

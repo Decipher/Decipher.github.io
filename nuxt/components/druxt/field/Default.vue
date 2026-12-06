@@ -167,11 +167,11 @@
 
       <!-- What Vale says about the text while it is written, before any save. -->
       <AuthoringValeFindings
-        v-if="valeFormat && authoringForm"
+        v-if="valeFormat && valeEntity"
         :text="valeText"
         :format="valeFormat"
-        :entity-type="authoringForm.type"
-        :entity-id="authoringForm.uuid"
+        :entity-type="valeEntity.type"
+        :entity-id="valeEntity.uuid"
         :field="schema.id"
         :langcode="valeLangcode"
         @alerts="onValeAlerts"
@@ -444,6 +444,25 @@ export default {
     valeText() {
       if (this.isTypeWysiwyg) return this.richText
       return typeof this.model === 'string' ? this.model : ''
+    },
+
+    /**
+     * The entity this field belongs to, for Vale's findings.
+     *
+     * The nearest Druxt entity above the field, not the injected form: a
+     * field of a referenced entity, in a nested form, still gets the outer
+     * form injected, and its findings would be counted on the wrong change.
+     */
+    valeEntity() {
+      let parent = this.$parent
+      while (parent) {
+        const name = parent.$options && parent.$options.name
+        if ((name === 'DruxtEntityForm' || name === 'DruxtEntity') && parent.type && parent.uuid) {
+          return { type: parent.type, uuid: parent.uuid }
+        }
+        parent = parent.$parent
+      }
+      return null
     },
 
     valeLangcode() {
