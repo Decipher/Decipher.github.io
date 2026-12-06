@@ -278,7 +278,7 @@
         data-testid="authoring-cart-pr"
         @click="openPullRequest"
       >
-        {{ opening ? 'Opening...' : 'Open a pull request' }}
+        {{ opening ? 'Opening...' : canWriteRepository ? 'Open a pull request' : 'Suggest an edit' }}
       </button>
       <button
         type="button"
@@ -319,8 +319,15 @@
       <p class="eyebrow mb-2">GitHub</p>
       <AuthoringGithub />
       <p v-if="pullRequest" class="mt-2 text-sm text-body" data-testid="authoring-cart-pr-open">
-        Opened
-        <a :href="pullRequest" target="_blank" rel="noreferrer noopener">the pull request</a>.
+        <template v-if="suggested">
+          Suggested in
+          <a :href="pullRequest" target="_blank" rel="noreferrer noopener">a pull request</a>. A
+          maintainer decides whether it is applied.
+        </template>
+        <template v-else>
+          Opened
+          <a :href="pullRequest" target="_blank" rel="noreferrer noopener">the pull request</a>.
+        </template>
       </p>
       <p v-if="prError" class="mt-2 text-sm text-accent" data-testid="authoring-cart-pr-error">
         {{ prError }}
@@ -339,6 +346,31 @@
     <p v-if="result" class="text-sm text-muted mt-3" data-testid="authoring-cart-result">
       {{ result }}
     </p>
+    <!--
+      Drupal said no because of who is signed in, not because of the content.
+      Its permissions stand; what this offers is the other door: the same
+      changes as a suggestion, which a maintainer can apply.
+    -->
+    <div v-if="forbidden" class="mt-3 text-sm text-body" data-testid="cart-forbidden">
+      <p>
+        Drupal does not let this account make
+        {{ forbidden === 1 ? 'one of these changes' : `${forbidden} of these changes` }}.
+        You can suggest {{ forbidden === 1 ? 'it' : 'them' }} as an edit instead, and a maintainer
+        decides whether {{ forbidden === 1 ? 'it is' : 'they are' }} applied.
+      </p>
+      <button
+        type="button"
+        class="mt-2 rounded border border-hairline px-3 py-1.5 text-sm text-body hover:border-ink disabled:opacity-60"
+        :disabled="opening"
+        data-testid="cart-suggest"
+        @click="suggest"
+      >
+        Suggest an edit
+      </button>
+      <p v-if="!githubReady" class="mt-2 text-muted" data-testid="cart-suggest-sign-in">
+        Sign in to GitHub below to send it.
+      </p>
+    </div>
     <!-- Accepted, with something to say: alerts that did not block the save. An
          alert box, not muted text: a warning that reads like a footnote is a
          warning nobody sees. -->
@@ -373,6 +405,10 @@ export default {
   data() {
     return {
       result: null,
+      /** How many writes Drupal refused for who is signed in (403), or 0. */
+      forbidden: 0,
+      /** Whether the last pull request was a suggestion from a fork. */
+      suggested: false,
       expanded: {},
       refusal: null,
       opening: false,
@@ -459,6 +495,12 @@ export default {
       return this.$authoringGithub && this.$authoringGithub.signedIn
     },
 
+    /** False for a GitHub account that can only suggest, from a fork. */
+    canWriteRepository() {
+      const github = this.$authoringGithub
+      return !github || github.state.canWrite !== false
+    },
+
     // Says which half is missing, because "cannot commit" on its own sends
     // people looking in the wrong place.
     blockedReason() {
@@ -523,12 +565,15 @@ export default {
           this.$store.state.druxtIce.entries
         ),
         base: state.defaultBranch,
+        fork: state.canWrite === false,
         fetch: window.fetch.bind(window),
       })
 
       this.opening = false
-      if (result.ok) this.pullRequest = result.url
-      else this.prError = result.reason
+      if (result.ok) {
+        this.pullRequest = result.url
+        this.suggested = Boolean(result.suggested)
+      } else this.prError = result.reason
     },
 
     /** The document that will be sent, without the cart's own bookkeeping. */
@@ -719,13 +764,36 @@ export default {
 
     async commit() {
       this.result = null
+      this.forbidden = 0
+      // The request the cart would have used, watched for writes Drupal refuses
+      // because of who is signed in. The store keeps only each refusal's
+      // message, and a 403 is the one that has another way through.
+      const ice = this.$druxtIce
+      const send = (ice && ice.auth && ice.auth.request) || window.fetch.bind(window)
       const outcome = await this.$store.dispatch('druxtIce/commit', {
         backendUrl: this.backendUrl,
         token: this.token,
+        fetch: async (url, init = {}) => {
+          const response = await send(url, init)
+          if (response.status === 403 && (init.method || 'GET') !== 'GET') this.forbidden++
+          return response
+        },
       })
       this.result = outcome.ok
         ? `Sent ${outcome.sent}. The backend has them now.`
         : outcome.reason || `Sent ${outcome.sent}, ${outcome.failed} rejected and still staged.`
+    },
+
+    /**
+     * The changes Drupal refused, sent as a suggestion instead.
+     *
+     * The whole cart, as the pull request route always sends: what was
+     * accepted has already left it, so what remains is what was refused, and
+     * anything still waiting with it.
+     */
+    suggest() {
+      this.tab = 'send'
+      if (this.githubReady) this.openPullRequest()
     },
 
     /**
