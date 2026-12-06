@@ -257,6 +257,8 @@ test_generate:
     - .devtools/assemble
     - .devtools/provision
     - .devtools/start
+    # A change request made from older content is refused, field by field.
+    - .devtools/check-change-request-conflicts
     - cd ../nuxt
     - npm install
     - npm run generate

@@ -364,6 +364,7 @@ import {
   tidyResource,
 } from '@druxt-contrib/inline-content-edit'
 import { openChangeRequest } from '../lib/github-client.mjs'
+import { withBase } from '../lib/github.mjs'
 import { findAnchor } from '@druxt-contrib/anchors'
 
 export default {
@@ -517,7 +518,10 @@ export default {
       const result = await openChangeRequest({
         repository: state.repository,
         token: state.token,
-        exported: exportCart(this.$store.state.druxtIce.entries),
+        exported: withBase(
+          exportCart(this.$store.state.druxtIce.entries),
+          this.$store.state.druxtIce.entries
+        ),
         base: state.defaultBranch,
         fetch: window.fetch.bind(window),
       })
@@ -733,7 +737,7 @@ export default {
      */
     download() {
       const entries = this.$store.state.druxtIce.entries
-      const blob = new Blob([JSON.stringify(exportCart(entries), null, 2)], {
+      const blob = new Blob([JSON.stringify(withBase(exportCart(entries), entries), null, 2)], {
         type: 'application/json',
       })
       const url = URL.createObjectURL(blob)

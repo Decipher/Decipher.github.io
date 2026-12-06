@@ -238,6 +238,11 @@ jobs:
         working-directory: drupal
         run: .devtools/start
 
+      # A change request made from older content is refused, field by field.
+      - name: Check change request conflicts
+        working-directory: drupal
+        run: .devtools/check-change-request-conflicts
+
       - name: Install Nuxt dependencies
         working-directory: nuxt
         run: npm install
