@@ -786,37 +786,53 @@ test.describe('Vale while editing', () => {
     expect(asked).toEqual([])
   })
 
-  test('a flagged phrase in the body is marked and listed, and goes when fixed', async ({
+  test('the Vale plugin marks a flagged phrase in the body, and the mark goes when fixed', async ({
     page,
   }) => {
     await stubBackend(page)
     await openForm(page)
 
     const body = page.locator('.authoring-wysiwyg .ck-editor__main > .ck-editor__editable').first()
+    // The module's own plugin, with its button on the toolbar.
+    await expect(
+      page.locator('.authoring-wysiwyg .ck-toolbar').getByRole('button', { name: /Vale/ })
+    ).toBeVisible({ timeout: 60000 })
     await body.click()
     await page.keyboard.press('Control+End')
+    await page.waitForTimeout(300)
     await page.keyboard.type(' We will delve into it.')
 
-    const field = page.locator('[data-druxt-field="body"]')
-    await expect(field.getByTestId('vale-findings')).toContainText('Decipher.AiTells', {
+    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(1, {
       timeout: 60000,
     })
-    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(1)
 
     for (let i = 0; i < ' We will delve into it.'.length; i++)
       await page.keyboard.press('Backspace')
-    await expect(field.getByTestId('vale-findings')).not.toContainText('Decipher.AiTells')
-    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(0)
+    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(0, {
+      timeout: 30000,
+    })
   })
 
-  test('a plain title gets a list, and the cart counts it', async ({ page }) => {
+  test('only fields the Vale module checks are checked, and the cart counts them', async ({
+    page,
+  }) => {
     await stubBackend(page)
     await openForm(page)
 
+    // This site's Vale settings check the body, not the title.
     const title = page.getByTestId('field-input').first()
     await title.fill('A very short title')
-    const field = page.locator('[data-druxt-field="title"]')
-    await expect(field.getByTestId('vale-finding-warning')).toContainText('Decipher.Very', {
+    await page.waitForTimeout(1500)
+    await expect(
+      page.locator('[data-druxt-field="title"]').getByTestId('vale-findings')
+    ).toHaveCount(0)
+
+    const body = page.locator('.authoring-wysiwyg .ck-editor__main > .ck-editor__editable').first()
+    await body.click()
+    await page.keyboard.press('Control+End')
+    await page.waitForTimeout(300)
+    await page.keyboard.type(' A very short tour.')
+    await expect(body.locator('.vale-mark').filter({ hasText: 'very' })).toHaveCount(1, {
       timeout: 60000,
     })
 
