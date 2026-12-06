@@ -1,0 +1,124 @@
+name: Apply a suggested edit
+
+# Turn a change request from someone else's fork into content, when a
+# maintainer asks.
+#
+# Anyone with a GitHub account can suggest an edit from the site: it forks this
+# repository, commits the request there and opens a pull request. Drupal's
+# permissions are not involved in that, and they are not loosened here either:
+# a maintainer reads the request and labels the pull request `apply-suggestion`,
+# and only then does this run.
+#
+# `pull_request_target`, because a fork's `pull_request` gets a token that
+# cannot push, and the result has to land somewhere. That token CAN push, so
+# nothing from the fork runs: the base branch is what is checked out, the pull
+# request's head is fetched as data, and scripts/suggestion-files.mjs copies out
+# its request files and nothing else, refusing a pull request that changes
+# anything outside one request folder. The base branch's own applier then reads
+# them.
+#
+# The fork's branch cannot be pushed to, so the content goes to a branch here,
+# `suggestion/<number>`, with a pull request of its own that credits the
+# suggester. Every entity it saves gets a revision logged with who suggested it.
+# Event values reach the shell only through `env`, never written into a script.
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: suggestion-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    # Forks only: a branch in this repository is applied by content.yml.
+    if: >-
+      github.event.label.name == 'apply-suggestion' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUGGESTED_BY: ${{ github.event.pull_request.user.login }}
+      PULL_REQUEST: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The base branch, which is the default for pull_request_target. Stated so
+      # that nobody later "fixes" it to the pull request's head.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      # As data: a ref to read blobs from, never a checkout.
+      - name: Fetch the suggestion
+        run: git fetch --no-tags origin "refs/pull/${PULL_REQUEST}/head"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Take out the request, and nothing else
+        id: request
+        run: |
+          set -euo pipefail
+          # The commit the label was put on, not whatever the fork pushed since.
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA" || {
+            echo "The pull request changed after it was labelled. Label it again." >&2
+            exit 1
+          }
+          folder="$(node scripts/suggestion-files.mjs "$BASE_SHA" "$HEAD_SHA")"
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo_sqlite, intl, gd, xml, zip, opcache, sodium
+
+      - name: Apply it
+        env:
+          DOCUMENT: ${{ steps.request.outputs.folder }}/change.json
+        run: scripts/apply-change-request.sh "$DOCUMENT"
+
+      - name: Open a pull request with what it became
+        run: |
+          set -euo pipefail
+          branch="suggestion/${PULL_REQUEST}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add -A -- drupal/content drupal/files
+          if git diff --cached --quiet; then
+            gh pr comment "$PULL_REQUEST" --body 'Applied, and it changed nothing: the content already says this.'
+            exit 0
+          fi
+          git commit -m "chore(content): apply the edit @${SUGGESTED_BY} suggested in #${PULL_REQUEST}"
+          git push --force origin "HEAD:refs/heads/${branch}"
+          body="$(printf '%s\n' \
+            "The edit @${SUGGESTED_BY} suggested in #${PULL_REQUEST}, applied to Drupal and exported." \
+            '' \
+            "Each entity it changed has a revision logged \"Suggested by @${SUGGESTED_BY} in #${PULL_REQUEST}.\" Owners are unchanged." \
+            '' \
+            'Opened by a workflow, so checks do not start by themselves. Run them before merging.')"
+          url="$(gh pr create --base "$BASE_REF" --head "$branch" \
+            --title "chore(content): edit suggested by @${SUGGESTED_BY} in #${PULL_REQUEST}" \
+            --body "$body")"
+          gh pr comment "$PULL_REQUEST" --body "Applied. The content it became is in ${url}."
+
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suggestion-logs
+          path: drupal/.logs/
+          if-no-files-found: ignore
