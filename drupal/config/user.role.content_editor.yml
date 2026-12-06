@@ -8,10 +8,12 @@ dependencies:
     - taxonomy.vocabulary.tags
   module:
     - contextual
+    - druxt
     - file
     - navigation
     - node
     - path
+    - simple_oauth
     - system
     - taxonomy
 _core:
@@ -24,6 +26,7 @@ permissions:
   - 'access administration pages'
   - 'access content overview'
   - 'access contextual links'
+  - 'access druxt resources'
   - 'access files overview'
   - 'access navigation'
   - 'administer url aliases'
@@ -39,6 +42,7 @@ permissions:
   - 'edit own article content'
   - 'edit own page content'
   - 'edit terms in tags'
+  - 'grant simple_oauth codes'
   - 'revert all revisions'
   - 'view all revisions'
   - 'view own unpublished content'
