@@ -20,8 +20,9 @@ to authenticate against.
 | `info` | Show the current environment: PHP, Drupal, Composer, and Drush versions, webserver, database. |
 | `seed-test-content` | Create one published Article node. Used by the Cypress e2e suite (`nuxt/cypress/e2e/content.cy.js`), not part of `provision` - the committed Tome content is meant to be installed as-is. |
 | `apply-change-request` | Apply a change request written by the frontend through the entity API. Refuses the whole request when a field it changes has changed since the edit began. |
-| `check-change-request-conflicts` | Check, against the provisioned site and without saving anything, that a change request made from older content is refused. CI runs it. |
+| `check-change-request-conflicts` | Check, against the provisioned site and without saving anything, that a change request made from older content is refused and that an applied one names its suggester. CI runs it. |
 | `lib/change-request-conflicts.php` | The comparison both of those use. |
+| `lib/change-request-attribution.php` | The revision log message for an applied request: "Suggested by @login in #N", from `SUGGESTED_BY` and `PULL_REQUEST`, which the content workflow sets from the pull request. |
 | `helpers.php` | Shared functions the scripts above use. |
 | `etc/php.ini` | Raises `memory_limit`. Drupal installs need more than PHP's 128M default. |
 

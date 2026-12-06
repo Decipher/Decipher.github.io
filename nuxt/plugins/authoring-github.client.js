@@ -35,6 +35,9 @@ export default function (context, inject) {
     // Whether this token may start a backend, which needs Actions on top of
     // the two permissions proposing a change needs.
     canStartBackend: false,
+    // Whether this account can push here. One that cannot suggests an edit
+    // from a fork instead.
+    canWrite: true,
     // The session this dispatch brought up, once it publishes itself. Kept
     // apart from what the site is connected to, which may be something else
     // entirely.
@@ -96,6 +99,8 @@ export default function (context, inject) {
       state.login = result.login
       state.defaultBranch = result.defaultBranch || 'main'
       state.canStartBackend = Boolean(result.canStartBackend)
+      // False for someone who can only suggest an edit, from a fork.
+      state.canWrite = result.canWrite !== false
       state.status = 'signed-in'
       writeStored({ token, repository: state.repository })
       return true
@@ -233,6 +238,7 @@ export default function (context, inject) {
         status: 'idle',
         error: null,
         canStartBackend: false,
+        canWrite: true,
         // The session this dispatch brought up, once it publishes itself. Kept
         // apart from what the site is connected to, which may be something else
         // entirely.
