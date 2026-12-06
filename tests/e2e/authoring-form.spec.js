@@ -545,6 +545,46 @@ test.describe('the edit form', () => {
     expect(image.meta.alt).toBe('A small red square')
   })
 
+  test('a change Drupal will not let this account make can be suggested instead', async ({
+    page,
+  }) => {
+    await stubBackend(page, {
+      answerWrite: (request) =>
+        request.method() === 'PATCH'
+          ? {
+              status: 403,
+              body: {
+                errors: [
+                  {
+                    status: '403',
+                    detail: 'The current user is not allowed to PATCH the selected resource.',
+                  },
+                ],
+              },
+            }
+          : null,
+    })
+    await openForm(page)
+
+    await page.getByTestId('field-input').first().fill('A title this account may not set')
+    await page.getByTestId('authoring-stage').click()
+    await expect(page.getByTestId('authoring-stage-message')).toContainText('Staged')
+    if (!(await page.getByTestId('authoring-cart').isVisible())) {
+      await page.getByTestId('authoring-cart-toggle').click()
+    }
+    await page.getByTestId('cart-tab-send').click()
+    await page.getByTestId('authoring-cart-commit').click()
+
+    // Drupal's answer stands. What is offered is the other door.
+    await expect(page.getByTestId('cart-forbidden')).toContainText('does not let this account')
+    await expect(page.getByTestId('cart-suggest')).toBeVisible()
+    // Nobody is signed in to GitHub, so the cart says where to.
+    await expect(page.getByTestId('cart-suggest-sign-in')).toBeVisible()
+    // The change stays staged, to be suggested.
+    const staged = await page.evaluate(() => window.$nuxt.$store.getters['druxtIce/resources'])
+    expect(staged).toHaveLength(1)
+  })
+
   test('a save the backend refuses is explained at the field it points at', async ({ page }) => {
     await stubBackend(page, {
       answerWrite: (request) =>
