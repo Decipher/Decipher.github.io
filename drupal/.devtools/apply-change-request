@@ -46,7 +46,13 @@ $document = json_decode((string) file_get_contents($full), TRUE);
 if (!is_array($document) || !isset($document['resources'])) {
   FAIL('%s is not a change request: no `resources`.', $path);
 }
-if (($document['version'] ?? 0) !== 1) {
+// Version 2 carries, for each edit, what its fields held when the author
+// began, and nothing is applied without checking that. A version 1 document
+// predates that check, so it is refused rather than applied unchecked.
+if (($document['version'] ?? 0) === 1) {
+  FAIL('This change request was made before edits were checked against newer content. Make the edit again from the site.');
+}
+if (($document['version'] ?? 0) !== 2) {
   FAIL('Change request version %s is not one this understands.', (string) ($document['version'] ?? 'missing'));
 }
 
@@ -86,6 +92,14 @@ $manager = \Drupal::entityTypeManager();
 $deletions = [];
 foreach ($document['deletions'] ?? [] as $deletion) {
   $deletions[$deletion['id']] = TRUE;
+}
+
+// Conflicts before anything is written: the request is refused whole, naming
+// each field, so nothing is half applied. See lib/change-request-conflicts.php.
+require_once getenv('DEVTOOLS_DIR') . '/lib/change-request-conflicts.php';
+$conflicts = \DecipheredDevTools\change_request_conflicts($document);
+if ($conflicts) {
+  throw new \RuntimeException("This request conflicts with newer content, so none of it was applied.\n  " . implode("\n  ", $conflicts) . "\nStart the edit again from the current content.");
 }
 
 // Files first: a relationship names a uuid, and the file has to exist under it.
@@ -291,6 +305,7 @@ file_put_contents($script, "<?php\n" . $php);
 
 putenv('CHANGE_REQUEST=' . realpath($full));
 putenv('CHANGE_REQUEST_DIR=' . realpath($directory));
+putenv('DEVTOOLS_DIR=' . __DIR__);
 
 TASK('Applying %d resource(s), %d deletion(s), %d file(s).',
   count($document['resources']), count($deletions), count($files));

@@ -1,0 +1,121 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * @file
+ * Check that a change request made from older content is refused.
+ *
+ * Builds requests from the site's own first article and asks
+ * lib/change-request-conflicts.php about each one, in Drupal, without applying
+ * or saving anything, so the content and its Tome export are left alone:
+ *
+ * - made from the content as it is: no conflict;
+ * - a field the request changes now holds something else: a conflict;
+ * - a relationship now points somewhere else: a conflict;
+ * - the entity is gone: a conflict.
+ *
+ * Needs a provisioned site. CI runs it after provisioning.
+ *
+ * Usage:
+ *   .devtools/check-change-request-conflicts
+ */
+
+declare(strict_types=1);
+
+namespace DecipheredDevTools;
+
+require_once __DIR__ . '/helpers.php';
+
+echo '===============================' . PHP_EOL;
+echo ' CHECK CHANGE REQUEST CONFLICTS' . PHP_EOL;
+echo '===============================' . PHP_EOL;
+echo PHP_EOL;
+
+$php = <<<'SCRIPT'
+require_once getenv('DEVTOOLS_DIR') . '/lib/change-request-conflicts.php';
+
+$ids = \Drupal::entityQuery('node')->accessCheck(FALSE)->condition('type', 'article')->sort('nid')->range(0, 1)->execute();
+if (!$ids) {
+  throw new \RuntimeException('The site has no article to check against.');
+}
+$node = \Drupal\node\Entity\Node::load(reset($ids));
+$body = $node->get('body')->first()->getValue();
+$tags = array_map(static fn ($term) => ['type' => 'taxonomy_term--tags', 'id' => $term->uuid()], $node->get('field_tags')->referencedEntities());
+
+$request = static fn (array $before, ?string $id = NULL) => [
+  'version' => 2,
+  'resources' => [[
+    'type' => 'node--article',
+    'id' => $id ?? $node->uuid(),
+    'attributes' => ['title' => 'Edited'],
+    'meta' => ['before' => $before],
+  ]],
+];
+$current = [
+  'title' => $node->label(),
+  'body' => ['value' => $body['value'], 'format' => $body['format'], 'summary' => $body['summary'] ?? ''],
+  'field_tags' => ['data' => $tags],
+  'uid' => ['data' => ['type' => 'user--user', 'id' => $node->getOwner()->uuid()]],
+];
+
+$cases = [
+  'made from the content as it is' => [$request($current), []],
+  'a changed title' => [$request(['title' => $node->label() . ' (older)'] + $current), ['title']],
+  'a changed body' => [$request(['body' => ['value' => '<p>Older.</p>'] + $current['body']] + $current), ['body']],
+  'changed tags' => [$request(['field_tags' => ['data' => [...$tags, ['type' => 'taxonomy_term--tags', 'id' => '00000000-0000-0000-0000-000000000000']]]] + $current), ['field_tags']],
+  'a deleted entity' => [$request($current, '00000000-0000-0000-0000-000000000001'), ['no longer exists']],
+  'an edit that does not say what it changed from' => [
+    ['version' => 2, 'resources' => [['type' => 'node--article', 'id' => $node->uuid(), 'attributes' => ['title' => 'Edited']]]],
+    ['does not say'],
+  ],
+  'new content, which has nothing to conflict with' => [
+    ['version' => 2, 'resources' => [['type' => 'node--article', 'id' => '00000000-0000-0000-0000-000000000002', 'attributes' => ['title' => 'New']]]],
+    [],
+  ],
+];
+
+$failed = 0;
+foreach ($cases as $name => [$document, $expected]) {
+  $found = \DecipheredDevTools\change_request_conflicts($document);
+  $ok = count($found) === count($expected);
+  foreach ($expected as $i => $needle) {
+    $ok = $ok && str_contains($found[$i] ?? '', $needle);
+  }
+  echo ($ok ? 'ok    ' : 'FAIL  ') . $name . ($found ? ': ' . implode(' | ', $found) : '') . PHP_EOL;
+  $failed += $ok ? 0 : 1;
+}
+// An image's alt and title are part of what a relationship is: no article
+// here has an image, so the comparison is checked on its own.
+$image = static fn (string $alt, string $title = '') => [['id' => 'f1', 'alt' => $alt, 'title' => $title]];
+$asked = static fn (string $alt, ?string $title = NULL) => ['data' => [['type' => 'file--file', 'id' => 'f1', 'meta' => array_filter(['alt' => $alt, 'title' => $title], static fn ($v) => $v !== NULL)]]];
+$pairs = [
+  'the same image and alt' => [$asked('A red square'), $image('A red square'), TRUE],
+  'a changed alt' => [$asked('A red square'), $image('A blue square'), FALSE],
+  'a changed title' => [$asked('A red square', 'Old'), $image('A red square', 'New'), FALSE],
+  'no alt on either side' => [['data' => [['type' => 'file--file', 'id' => 'f1']]], $image(''), TRUE],
+  'a different file' => [$asked('A red square'), [['id' => 'f2', 'alt' => 'A red square']], FALSE],
+];
+foreach ($pairs as $name => [$was, $now, $same]) {
+  $equal = \DecipheredDevTools\relationship_from_request($was) === \DecipheredDevTools\relationship_from_values($now);
+  $ok = $equal === $same;
+  echo ($ok ? 'ok    ' : 'FAIL  ') . 'relationship, ' . $name . PHP_EOL;
+  $failed += $ok ? 0 : 1;
+}
+
+if ($failed) {
+  throw new \RuntimeException($failed . ' conflict check(s) failed.');
+}
+SCRIPT;
+
+$script = sys_get_temp_dir() . '/check-change-request-conflicts-' . getmypid() . '.php';
+file_put_contents($script, "<?php\n" . $php);
+putenv('DEVTOOLS_DIR=' . __DIR__);
+$exit_code = 0;
+$output = drush('php:script ' . escapeshellarg($script), NULL, $exit_code);
+@unlink($script);
+echo $output;
+
+if ($exit_code !== 0) {
+  FAIL('A change request from older content was not handled as a conflict.');
+}
+PASS('Change requests from older content are refused.');

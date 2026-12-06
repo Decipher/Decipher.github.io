@@ -22,6 +22,7 @@ import {
   pullRequestBody,
   readStoredToken,
   requestDocument,
+  withBase,
   requestPaths,
   writeStoredToken,
 } from '../../nuxt/lib/github.mjs'
@@ -175,4 +176,34 @@ test('a browser that refuses to store anything still works', () => {
   }
   assert.equal(readStoredToken(refuses), null)
   assert.doesNotThrow(() => writeStoredToken(refuses, { token: 't' }))
+})
+
+test('each edit carries what its fields were, so a later change to them is caught', () => {
+  const entries = {
+    'node--article:a': {
+      type: 'node--article',
+      id: 'a',
+      attributes: { title: 'New' },
+      before: { title: 'Old', body: { value: '<p>Was</p>', format: 'basic_html' } },
+    },
+    'node--article:b': { type: 'node--article', id: 'b', isNew: true, before: { title: null } },
+    'node--article:c': { type: 'node--article', id: 'c', attributes: { title: 'C' }, before: {} },
+  }
+  const doc = withBase(
+    {
+      version: 1,
+      resources: [
+        { type: 'node--article', id: 'a', attributes: { title: 'New' } },
+        { type: 'node--article', id: 'b', attributes: { title: 'B' } },
+        { type: 'node--article', id: 'c', attributes: { title: 'C' } },
+      ],
+    },
+    entries
+  )
+
+  assert.deepEqual(doc.resources[0].meta, { before: entries['node--article:a'].before })
+  // New content has nothing to conflict with.
+  assert.equal(doc.resources[1].meta, undefined)
+  assert.equal(doc.resources[2].meta, undefined)
+  assert.equal(doc.version, 2)
 })
