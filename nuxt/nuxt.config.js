@@ -4,6 +4,28 @@ import { repositoryFromRemotes } from './lib/github.mjs'
 require('dotenv').config({ path: '../.env' })
 
 /**
+ * The Vale release whose browser build is in static/vale/, or null.
+ *
+ * Read from what scripts/vale-browser.mjs wrote rather than from
+ * vale-release.env, so a build that skipped that step says Vale is not part of
+ * it instead of sending authors to files that are not there.
+ */
+function valeVersion() {
+  const { existsSync, readdirSync, readFileSync } = require('fs')
+  const { join } = require('path')
+  const dir = join(__dirname, 'static', 'vale')
+  if (!existsSync(dir)) return null
+  for (const version of readdirSync(dir)) {
+    try {
+      return JSON.parse(readFileSync(join(dir, version, 'manifest.json'), 'utf8')).version
+    } catch {
+      // Not a finished build: keep looking.
+    }
+  }
+  return null
+}
+
+/**
  * Which repository this build belongs to.
  *
  * Set explicitly, given by Actions, or asked of git. The last one is what makes
@@ -316,6 +338,8 @@ export default async () => ({
     // GitHub destination stays here: the module has no destinations interface
     // yet, and that is tracked as its own issue.
     '~/plugins/authoring-github.client.js',
+    // Checks an author's text with Vale in the browser, while editing.
+    '~/plugins/vale.client.js',
   ],
 
   // Values the authoring layer needs at runtime. For a static target these are
@@ -328,6 +352,9 @@ export default async () => ({
     // clock instead made it change after deployment, and moved the visual
     // baseline every time the date rolled over in UTC.
     builtAt: new Date().toISOString(),
+    // Which of Vale's browser builds is in static/vale/: the release Drupal
+    // checks saves with. See scripts/vale-browser.mjs.
+    vale: { version: valeVersion() },
     authoring: {
       // The buttons each text format is configured for, from the committed
       // config. See `configuredToolbars` for why this is not left to runtime.

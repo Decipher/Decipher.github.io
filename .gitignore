@@ -147,3 +147,6 @@ nuxt/static/files
 
 # CKEditor's DLL builds, copied out of node_modules by nuxt.config.js.
 nuxt/static/ckeditor5
+
+# Vale's browser build and this site's rules, written by scripts/vale-browser.mjs.
+nuxt/static/vale

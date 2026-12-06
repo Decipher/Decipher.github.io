@@ -165,16 +165,18 @@ lint:vale:
   image: python:3-slim
   script:
     - |
-      vale_version="3.17.1"
+      # The same release Drupal and the browser run: see vale-release.env.
+      . ./vale-release.env
+      vale_version="$VALE_VERSION"
       arch="$(uname -m)"
       case "$arch" in
         aarch64|arm64)
           vale_arch=arm64
-          vale_sha256=92d91ebf9ee69ec077379be95cd09e6710ab33d3d5bab66bb482e66ebc80dc23
+          vale_sha256="$VALE_SHA256_Linux_arm64"
           ;;
         x86_64)
           vale_arch=64-bit
-          vale_sha256=db947f89f2292e6a0381a61de155f6a5f5cb4cb460ca178ea412ef605559cefd
+          vale_sha256="$VALE_SHA256_Linux_64_bit"
           ;;
         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
       esac
@@ -256,6 +258,10 @@ test_generate:
     - cd drupal
     - .devtools/assemble
     - .devtools/provision
+    # The committed content, through the Vale a save uses. Fails on an
+    # error-level finding, so prose that reached the repository without a save,
+    # such as exported files edited by hand, is still checked.
+    - vendor/bin/drush -r web vale:lint
     - .devtools/start
     - cd ../nuxt
     - npm install
