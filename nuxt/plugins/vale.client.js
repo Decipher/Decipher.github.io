@@ -10,8 +10,9 @@
  * about each field when the site was built.
  *
  * Drupal.vale.lint() checks with Vale's WebAssembly build. While that loads,
- * or if it cannot, it asks the backend's /vale/check instead, so with no
- * backend the WebAssembly build is the only checker, and the site works alone.
+ * or if it cannot, it asks the backend's /vale/check instead, with this
+ * frontend's token, where the module supports that. With no backend the
+ * WebAssembly build is the only checker, and the site works alone.
  *
  * Nothing loads until an editor asks, so a visitor never downloads Vale.
  */
@@ -66,6 +67,10 @@ export default ({ app, store, $config }, inject) => {
 
   let loading = null
   let plugin = null
+  // Whether the module's code takes Drupal.vale.request, so its server check
+  // can carry this frontend's sign-in. Vale 1.1.0 does not, and then the
+  // server check is left out: it would only be refused.
+  let serverCheck = false
 
   function backend() {
     const ice = app.$druxtIce
@@ -78,11 +83,14 @@ export default ({ app, store, $config }, inject) => {
    *
    * The worker always reads the rules built into the site. The backend serves
    * its own only to a signed-in session, and the worker asks without one.
-   * The server check is the backend's when there is one, and otherwise a URL
-   * that fails at once, so the browser build always gives the answer.
+   *
+   * The server check is the backend's /vale/check when there is a backend and
+   * the module lets this frontend send its token. Then no CSRF token is asked
+   * for: there is no Drupal session, only the bearer token. Otherwise it is a
+   * URL that fails at once, so the browser build always gives the answer.
    */
   function browserUrls() {
-    const server = backend()
+    const server = serverCheck ? backend() : null
     return {
       module: `${root}vale.wasm`,
       loader: `${root}wasm_exec.js`,
@@ -94,7 +102,7 @@ export default ({ app, store, $config }, inject) => {
       models: null,
       modelLanguages: [],
       check: server ? `${server}/vale/check` : 'about:blank',
-      token: server ? `${server}/session/token` : 'about:blank',
+      token: server ? null : 'about:blank',
     }
   }
 
@@ -120,6 +128,23 @@ export default ({ app, store, $config }, inject) => {
       // In order: each defines what the next one uses.
       for (const file of ['vale-common.js', 'vale-browser.js', 'vale-text.js', 'vale-card.js']) {
         await loadScript(document, `${module}js/${file}`)
+      }
+
+      // The module's request hook, where it has one: each server check goes
+      // with the signed-in token, read when the check is sent, as tokens are
+      // refreshed. Feature-detected after the module's code has loaded, as
+      // setting it first would make it look supported.
+      if (typeof Drupal.vale.request === 'function') {
+        serverCheck = true
+        Drupal.vale.request = (url, init = {}) => {
+          const ice = app.$druxtIce
+          const token = ice && ice.auth && ice.auth.token
+          return fetch(url, {
+            ...init,
+            credentials: 'omit',
+            headers: { ...(init.headers || {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          })
+        }
       }
 
       // Every check also tells the cart what was found.
