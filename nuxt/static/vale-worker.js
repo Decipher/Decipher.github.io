@@ -115,6 +115,10 @@
         if (key === 'und') throw new Error('No Vale configuration.')
         return siteGet('config-und.ini', 'text')
       })
+      // A configuration that did not arrive is asked for again next time.
+      configs[key].catch(function () {
+        delete configs[key]
+      })
     }
     return configs[key]
   }
@@ -129,6 +133,9 @@
       worker.postMessage({ type: 'ready', source: source })
     })()
     loading.catch(function (error) {
+      // Not kept: a file that failed to arrive once may well arrive next time,
+      // so the next check starts loading again.
+      loading = null
       worker.postMessage({ type: 'failed', id: null, message: String((error && error.message) || error) })
     })
     return loading

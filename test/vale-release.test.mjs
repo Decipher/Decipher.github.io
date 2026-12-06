@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  keptEngine,
   parseRelease,
   readRelease,
   removeOtherVersions,
@@ -111,4 +112,43 @@ test('only CI insists on a local Drupal for the browser build', async () => {
   assert.equal(mustHaveDrupal({ CI: 'true' }), true)
   assert.equal(mustHaveDrupal({ VALE_BROWSER_REQUIRED: '1' }), true)
   assert.equal(mustHaveDrupal({}), false)
+})
+
+test('an engine already built is kept only while its files are what was recorded', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-kept-'))
+  const asset = { sha256: 'a'.repeat(64) }
+  const write = () =>
+    writeBrowserFiles({
+      dir,
+      release: { VALE_VERSION: '3.29.0' },
+      asset,
+      wasm: Buffer.from('wasm'),
+      loader: Buffer.from('loader'),
+      rules: { config: { und: 'StylesPath = /styles\n' }, styles: null },
+    })
+  try {
+    write()
+    assert.equal(keptEngine(dir, asset).loader.toString(), 'loader')
+
+    // Another release asset.
+    assert.equal(keptEngine(dir, { sha256: 'b'.repeat(64) }), null)
+
+    // A loader that changed since.
+    fs.writeFileSync(path.join(dir, 'wasm_exec.js'), 'tampered')
+    assert.equal(keptEngine(dir, asset), null)
+
+    // A manifest cut short by a stopped build: download again, do not throw.
+    write()
+    fs.writeFileSync(path.join(dir, 'manifest.json'), '{"version": "3.2')
+    assert.equal(keptEngine(dir, asset), null)
+
+    // A manifest from before the loader was recorded.
+    write()
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+    delete manifest.loaderSha256
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest))
+    assert.equal(keptEngine(dir, asset), null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

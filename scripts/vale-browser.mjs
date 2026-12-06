@@ -73,7 +73,7 @@ export const DOWNLOAD_TIMEOUT_MS = 120000
 export const DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
 
 /** GET over HTTPS, following redirects. Node 16 builds the site, so no fetch. */
-function get(url, redirects = 5) {
+export function get(url, redirects = 5) {
   return new Promise((resolve, reject) => {
     const request = https
       .get(url, (response) => {
@@ -191,9 +191,36 @@ export function writeBrowserFiles({ dir, release, asset, wasm, loader, rules }) 
     // The unpacked module's own digest, so a later build can trust the copy
     // already here only if it is still exactly what was downloaded.
     wasmSha256: sha256(wasm),
+    loaderSha256: sha256(loader),
   }
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
+}
+
+/**
+ * The engine and loader already in a directory, when they can be kept.
+ *
+ * Only when the manifest names the same release asset and both files still
+ * have the digests it recorded. A manifest that cannot be read, from a build
+ * that was stopped part way, means downloading again, not failing every build
+ * until somebody deletes the directory.
+ *
+ * @returns {{ wasm: Buffer, loader: Buffer } | null}
+ */
+export function keptEngine(dir, asset) {
+  try {
+    const previous = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'))
+    if (!previous || previous.sha256 !== asset.sha256) return null
+    if (!previous.wasmSha256 || !previous.loaderSha256) return null
+    const wasm = fs.readFileSync(path.join(dir, 'vale.wasm'))
+    const loader = fs.readFileSync(path.join(dir, 'wasm_exec.js'))
+    if (sha256(wasm) !== previous.wasmSha256 || sha256(loader) !== previous.loaderSha256)
+      return null
+    return { wasm, loader }
+  } catch {
+    // Missing, unreadable or not JSON: download it again.
+    return null
+  }
 }
 
 /** Leave only the current version, so an old engine is never served. */
@@ -239,23 +266,9 @@ async function main() {
 
   // The engine is 22 MB, so keep the one already here when it is the same
   // build and its bytes are still the ones that were checked.
-  const manifestFile = path.join(dir, 'manifest.json')
-  const previous = fs.existsSync(manifestFile)
-    ? JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
-    : null
-  let wasm = null
-  let loader = null
-  if (previous && previous.sha256 === asset.sha256 && previous.wasmSha256) {
-    try {
-      const kept = fs.readFileSync(path.join(dir, 'vale.wasm'))
-      if (sha256(kept) === previous.wasmSha256) {
-        wasm = kept
-        loader = fs.readFileSync(path.join(dir, 'wasm_exec.js'))
-      }
-    } catch {
-      // Missing or unreadable: download it again.
-    }
-  }
+  const kept = keptEngine(dir, asset)
+  let wasm = kept && kept.wasm
+  let loader = kept && kept.loader
   if (!wasm) {
     console.log(`[vale] Downloading ${asset.name}.`)
     const archive = await download(asset)
