@@ -1,88 +1,147 @@
 /**
- * Checks an author's text with Vale in the browser.
+ * The Vale module's own editor checks, running in the frontend.
  *
- * `$vale.check(text, format, langcode)` resolves to Vale's alerts, or rejects
- * with the reason Vale did not run. Nothing loads until the first check, and
- * only the editing widgets ask, so a visitor never downloads Vale.
+ * The site ships the module's browser code with it (scripts/vale-browser.mjs
+ * copies it in when the site is built): its CKEditor 5 plugin, the card that
+ * explains a finding, the mapping from Vale's lines to the text, and
+ * Drupal.vale.lint() with its Web Worker. That code expects to be on one of
+ * Drupal's own pages, so this gives it what such a page would: the few Drupal
+ * functions it calls, and drupalSettings.vale, built from what the module said
+ * about each field when the site was built.
  *
- * The work happens in a Web Worker (static/vale-worker.js). It is started again
- * when the backend or the sign-in changes, so the rules always come from where
- * a save would be checked: the connected backend, or the copy built into the
- * site when there is none.
+ * Drupal.vale.lint() checks with Vale's WebAssembly build. While that loads,
+ * or if it cannot, it asks the backend's /vale/check instead, so with no
+ * backend the WebAssembly build is the only checker, and the site works alone.
+ *
+ * Nothing loads until an editor asks, so a visitor never downloads Vale.
  */
 
-/**
- * How long a failure to start is believed before Vale is tried again. Long
- * enough that a file that is not there is not asked for on every keystroke.
- */
-export const RETRY_AFTER_MS = 30 * 1000
+/** Drupal.t: the placeholders the module uses, with nothing to translate. */
+function translate(text, args = {}) {
+  return String(text).replace(/[@%:][A-Za-z_]+/g, (key) =>
+    Object.prototype.hasOwnProperty.call(args, key) ? String(args[key]) : key
+  )
+}
 
-export default ({ app, $config }, inject) => {
+function debounce(callback, wait) {
+  let timer = null
+  return function debounced(...args) {
+    clearTimeout(timer)
+    timer = setTimeout(() => callback.apply(this, args), wait)
+  }
+}
+
+/** Drupal.announce: read out by screen readers, through one live region. */
+function announcer(document) {
+  let region = null
+  return (text) => {
+    if (!region) {
+      region = document.createElement('div')
+      region.setAttribute('aria-live', 'polite')
+      region.className = 'sr-only'
+      document.body.appendChild(region)
+    }
+    region.textContent = ''
+    setTimeout(() => {
+      region.textContent = text
+    }, 50)
+  }
+}
+
+function loadScript(document, src) {
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = src
+    script.onload = resolve
+    script.onerror = () => reject(new Error(`Vale could not load ${src}.`))
+    document.head.appendChild(script)
+  })
+}
+
+export default ({ app, store, $config }, inject) => {
   const settings = ($config && $config.vale) || {}
   const base = `${app.router.options.base || '/'}`.replace(/\/?$/, '/')
+  const root = `${base}vale/${settings.version}/`
+  const module = `${root}module/`
 
-  let worker = null
-  let workerKey = null
-  let failure = null
-  let failedAt = 0
-  let failedKey = null
-  let next = 0
-  const pending = new Map()
+  let loading = null
+  let plugin = null
 
   function backend() {
     const ice = app.$druxtIce
     if (!ice || !ice.state || ice.state.status !== 'connected' || !ice.state.url) return null
-    return { url: ice.state.url, token: (ice.auth && ice.auth.token) || null }
+    return ice.state.url.replace(/\/+$/, '')
   }
 
-  function rejectAll(message) {
-    for (const { reject } of pending.values()) reject(new Error(message))
-    pending.clear()
-  }
-
-  function fail(message) {
-    failure = message
-    failedAt = Date.now()
-    failedKey = workerKey
-    rejectAll(message)
-  }
-
-  function ensureWorker() {
-    const target = backend()
-    const key = JSON.stringify(target)
-    if (worker && key === workerKey) return worker
-    if (worker) {
-      worker.terminate()
-      rejectAll('Vale restarted.')
+  /**
+   * Where the module's code looks for things.
+   *
+   * The worker always reads the rules built into the site. The backend serves
+   * its own only to a signed-in session, and the worker asks without one.
+   * The server check is the backend's when there is one, and otherwise a URL
+   * that fails at once, so the browser build always gives the answer.
+   */
+  function browserUrls() {
+    const server = backend()
+    return {
+      module: `${root}vale.wasm`,
+      loader: `${root}wasm_exec.js`,
+      worker: `${module}js/vale-worker.js`,
+      engine: `${module}js/vale-engine.js`,
+      common: `${module}js/vale-common.js`,
+      config: `${root}config-LANGCODE.ini`,
+      styles: `${root}styles.zip`,
+      models: null,
+      modelLanguages: [],
+      check: server ? `${server}/vale/check` : 'about:blank',
+      token: server ? `${server}/session/token` : 'about:blank',
     }
-    failure = null
-    workerKey = key
-    worker = new Worker(`${base}vale-worker.js`)
-    worker.onmessage = ({ data }) => {
-      if (data.type === 'failed' && data.id === null) {
-        fail(data.message)
-        return
+  }
+
+  function load() {
+    if (loading) return loading
+    loading = (async () => {
+      const response = await fetch(`${root}settings.json`)
+      if (!response.ok) throw new Error('Vale is not part of this build.')
+      const fields = await response.json()
+
+      const Drupal = (window.Drupal = window.Drupal || {})
+      Drupal.t = Drupal.t || translate
+      Drupal.debounce = Drupal.debounce || debounce
+      Drupal.announce = Drupal.announce || announcer(document)
+      window.drupalSettings = window.drupalSettings || {}
+      window.drupalSettings.vale = { ...fields, browser: browserUrls() }
+
+      const style = document.createElement('link')
+      style.rel = 'stylesheet'
+      style.href = `${module}css/vale-findings.css`
+      document.head.appendChild(style)
+
+      // In order: each defines what the next one uses.
+      for (const file of ['vale-common.js', 'vale-browser.js', 'vale-text.js', 'vale-card.js']) {
+        await loadScript(document, `${module}js/${file}`)
       }
-      const request = pending.get(data.id)
-      if (!request) return
-      pending.delete(data.id)
-      if (data.type === 'alerts') request.resolve(data.alerts)
-      else request.reject(new Error(data.message))
-    }
-    worker.onerror = (event) => {
-      fail((event && event.message) || 'Vale could not start.')
-      // The worker itself is broken, so the next try starts a new one.
-      worker.terminate()
-      worker = null
-    }
-    worker.postMessage({
-      type: 'init',
-      base: `${base}vale/${settings.version}/`,
-      engine: `${base}vale-engine.js`,
-      version: settings.version,
-      backend: target,
+
+      // Every check also tells the cart what was found.
+      const lint = Drupal.vale.lint
+      Drupal.vale.lint = async (value) => {
+        window.drupalSettings.vale.browser = browserUrls()
+        const result = await lint(value)
+        store.commit('vale/set', {
+          type: value.resourceType || `${value.entityType}--${value.bundle}`,
+          id: value.id,
+          field: value.field,
+          status: result.checked === false ? 'unchecked' : 'checked',
+          alerts: result.alerts || [],
+        })
+        return result
+      }
+      return fields
+    })()
+    loading.catch(() => {
+      loading = null
     })
-    return worker
+    return loading
   }
 
   inject('vale', {
@@ -91,23 +150,37 @@ export default ({ app, $config }, inject) => {
       return Boolean(settings.version) && typeof Worker !== 'undefined'
     },
 
-    check(text, format, langcode) {
-      if (!this.available) return Promise.reject(new Error('Vale is not part of this build.'))
-      if (failure) {
-        // The same failure, believed for a while. A different backend is a
-        // different start, so it is tried straight away.
-        const recent = Date.now() - failedAt < RETRY_AFTER_MS
-        if (recent && JSON.stringify(backend()) === failedKey) {
-          return Promise.reject(new Error(failure))
-        }
-        failure = null
+    /** The module's settings for a field, or null when Vale does not check it. */
+    async field(entityType, bundle, field) {
+      if (!this.available) return null
+      const loaded = await load().catch(() => null)
+      return (loaded && loaded.fields && loaded.fields[`${entityType}.${bundle}.${field}`]) || null
+    },
+
+    /**
+     * The module's CKEditor 5 plugin, for an editor built from Drupal's
+     * CKEditor 5 build. Null when Vale is not part of this build.
+     */
+    async ckeditorPlugin() {
+      if (!this.available) return null
+      if (!plugin) {
+        plugin = (async () => {
+          await load()
+          await loadScript(document, `${module}js/ckeditor5_plugins/valeFindings.js`)
+          return window.CKEditor5.valeFindings.ValeFindings
+        })()
+        plugin.catch(() => {
+          plugin = null
+        })
       }
-      const current = ensureWorker()
-      const id = ++next
-      return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject })
-        current.postMessage({ type: 'lint', id, text, format, langcode: langcode || 'und' })
-      })
+      return plugin.catch(() => null)
+    },
+
+    /** Check a value as the plugin does: `{ entityType, bundle, field, text, ... }`. */
+    async check(value) {
+      if (!this.available) throw new Error('Vale is not part of this build.')
+      await load()
+      return window.Drupal.vale.lint(value)
     },
   })
 }

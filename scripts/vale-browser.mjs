@@ -139,6 +139,27 @@ export function rulesFromDrupal({ drupalDir = path.join(ROOT, 'drupal') } = {}) 
     }
     $zip = \\Drupal::service('vale.packages')->styles();
     $out['styles'] = $zip === NULL ? NULL : base64_encode($zip);
+    // Where the module is, for its own browser scripts, and what its form
+    // attachments say about each field it checks, as drupalSettings.vale.
+    $out['modulePath'] = DRUPAL_ROOT . '/' . \\Drupal::service('extension.list.module')->getPath('vale');
+    $out['moduleVersion'] = \\Drupal::service('extension.list.module')->getExtensionInfo('vale')['version'] ?? NULL;
+    $browser = \\Drupal::service('vale.browser');
+    $settings = ['fields' => []];
+    $fields = \\Drupal::service('entity_field.manager');
+    foreach (\\Drupal::entityTypeManager()->getDefinitions() as $type => $definition) {
+      if (!$definition->entityClassImplements(\\Drupal\\Core\\Entity\\FieldableEntityInterface::class)) {
+        continue;
+      }
+      foreach (array_keys(\\Drupal::service('entity_type.bundle.info')->getBundleInfo($type)) as $bundle) {
+        foreach ($fields->getFieldDefinitions($type, $bundle) as $field) {
+          $vale = $browser->attachments($field)['drupalSettings']['vale'];
+          $settings['formats'] = $vale['formats'];
+          $settings['defaultExtension'] = $vale['defaultExtension'];
+          $settings['fields'] += $vale['fields'] ?? [];
+        }
+      }
+    }
+    $out['settings'] = $settings;
     echo json_encode($out);
   `
   let output
@@ -182,6 +203,11 @@ export function writeBrowserFiles({ dir, release, asset, wasm, loader, rules }) 
   if (rules.styles) {
     fs.writeFileSync(path.join(dir, 'styles.zip'), Buffer.from(rules.styles, 'base64'))
   }
+  fs.writeFileSync(
+    path.join(dir, 'settings.json'),
+    `${JSON.stringify(rules.settings || {}, null, 2)}\n`
+  )
+  const copied = rules.modulePath ? copyModuleFiles(rules.modulePath, path.join(dir, 'module')) : []
   const manifest = {
     version: release.VALE_VERSION,
     flavour: FLAVOUR,
@@ -192,6 +218,7 @@ export function writeBrowserFiles({ dir, release, asset, wasm, loader, rules }) 
     // already here only if it is still exactly what was downloaded.
     wasmSha256: sha256(wasm),
     loaderSha256: sha256(loader),
+    module: { version: rules.moduleVersion || null, files: copied },
   }
   fs.writeFileSync(path.join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
   return manifest
@@ -221,6 +248,39 @@ export function keptEngine(dir, asset) {
     // Missing, unreadable or not JSON: download it again.
     return null
   }
+}
+
+/**
+ * The Vale module's own browser code, as the site needs it.
+ *
+ * The editor plugin, its card and text mapping, and the checker with its
+ * worker: the same files Drupal serves on its own forms, from the module
+ * Composer installed, so the frontend runs exactly that release. They are
+ * GPL-2.0-or-later, like the module, and are copied in when the site is built
+ * rather than kept in this repository.
+ */
+export const MODULE_FILES = [
+  'js/vale-common.js',
+  'js/vale-browser.js',
+  'js/vale-worker.js',
+  'js/vale-engine.js',
+  'js/vale-text.js',
+  'js/vale-card.js',
+  'js/ckeditor5_plugins/valeFindings.js',
+  'css/vale-findings.css',
+]
+
+export function copyModuleFiles(modulePath, target) {
+  const copied = []
+  for (const file of MODULE_FILES) {
+    const from = path.join(modulePath, file)
+    if (!fs.existsSync(from))
+      throw new Error(`The Vale module has no ${file}. Is it 1.1.0 or later?`)
+    fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true })
+    fs.copyFileSync(from, path.join(target, file))
+    copied.push(file)
+  }
+  return copied
 }
 
 /** Leave only the current version, so an old engine is never served. */
