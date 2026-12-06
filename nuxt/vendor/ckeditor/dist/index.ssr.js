@@ -176,6 +176,10 @@ function createCkeditor(options, context = {}) {
      *
      * The backend's copy last, which is right when nothing was copied: the
      * builds match the Drupal that will render the result.
+     *
+     * `resolveOptions` in index.js sets the same copy-to-scripts default when
+     * the module merges its options; this chain answers for a plugin built
+     * from options directly. Keep the two in step.
      */
     scripts: () => options.scripts || (options.copy ? COPY_PATH : null) || (base() ? `${base()}${SCRIPTS_PATH}` : null),
     /** Where the files are shown from: the option, or the backend's copy. */
@@ -320,50 +324,52 @@ function captionsAreAttributes(filters, format) {
   return known.includes(CAPTION_FILTER);
 }
 
-function uploadUrl(backendUrl, resourceType, field) {
+function uploadUrl(resourceType, field) {
   const [entityType, bundle] = String(resourceType).split("--");
   const path = bundle ? `${entityType}/${bundle}` : entityType;
-  return `${String(backendUrl).replace(/\/+$/, "")}/jsonapi/${path}/${field}`;
+  return `/jsonapi/${path}/${field}`;
 }
 function safeFilename(name) {
   const cleaned = String(name || "upload").replace(/[\r\n]/g, "").replace(/["\\]/g, "").split(/[/\\]/).pop().trim();
   return cleaned || "upload";
 }
-function uploadHeaders(filename, token) {
+function uploadHeaders(filename) {
   return {
     // Not the JSON:API media type: this request is the bytes themselves.
     "Content-Type": "application/octet-stream",
     "Content-Disposition": `file; filename="${safeFilename(filename)}"`,
-    Accept: "application/vnd.api+json",
-    ...token ? { Authorization: `Bearer ${token}` } : {}
+    Accept: "application/vnd.api+json"
   };
 }
 
 async function uploadImage(file, options) {
-  const { backendUrl, token, resourceType, field, request, hold } = options || {};
-  if (!backendUrl || !token || !field) {
+  const { backendUrl, resourceType, field, request, hold } = options || {};
+  const held = async () => {
     const dataUrl = await readAsDataUrl(file);
     if (typeof hold === "function") hold(file, dataUrl);
     return { default: dataUrl, held: true };
-  }
-  const fetcher = request || globalThis.fetch;
-  const response = await fetcher(uploadUrl(backendUrl, resourceType, field), {
-    method: "POST",
-    headers: uploadHeaders(file.name, token),
-    body: file
-  });
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null);
-    const reason = detail && detail.errors && detail.errors[0] && detail.errors[0].detail || `The image was refused with ${response.status}.`;
-    throw new Error(reason);
-  }
-  const body = await response.json();
-  const data = (body || {}).data || {};
-  const url = ((data.attributes || {}).uri || {}).url || (data.attributes || {}).url || "";
-  return {
-    default: absolute(url, backendUrl),
-    uuid: data.id || ""
   };
+  if (!field || !request) return held();
+  let response;
+  try {
+    response = await request.post(uploadUrl(resourceType, field), file, {
+      headers: uploadHeaders(file.name)
+    });
+  } catch (error) {
+    const status = ((error || {}).response || {}).status;
+    if (status === 401 || status === 403) return held();
+    throw new Error(uploadReason(error));
+  }
+  const data = (response.data || {}).data || {};
+  const url = ((data.attributes || {}).uri || {}).url || (data.attributes || {}).url || "";
+  return { default: absolute(url, backendUrl), uuid: data.id || "" };
+}
+function uploadReason(error) {
+  const response = (error || {}).response || {};
+  const first = (((response.data || {}).errors || [])[0] || {}).detail;
+  if (first) return first;
+  if (response.status) return `The image was refused with ${response.status}.`;
+  return (error || {}).message || "The image upload failed.";
 }
 function absolute(url, backendUrl) {
   if (!url) return "";

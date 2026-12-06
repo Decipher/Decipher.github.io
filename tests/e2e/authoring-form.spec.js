@@ -85,13 +85,21 @@ async function stubBackend(page, { answerWrite } = {}) {
         url: request.url(),
         contentType: request.headers()['content-type'],
         disposition: request.headers()['content-disposition'],
+        authorization: request.headers().authorization || null,
         bytes: (request.postDataBuffer() || Buffer.alloc(0)).length,
       })
       return route.fulfill({
         status: 201,
         headers,
         body: JSON.stringify({
-          data: { type: 'file--file', id: 'uploaded-file-id', attributes: { filename: 'red.png' } },
+          data: {
+            type: 'file--file',
+            id: 'uploaded-file-id',
+            attributes: {
+              filename: 'red.png',
+              uri: { url: '/sites/default/files/red.png' },
+            },
+          },
         }),
       })
     }
@@ -543,6 +551,35 @@ test.describe('the edit form', () => {
     const image = patch.body.data.relationships.field_image.data
     expect(image.id).toBe('uploaded-file-id')
     expect(image.meta.alt).toBe('A small red square')
+  })
+
+  test('an image put in the body is sent with the sign-in, straight away', async ({ page }) => {
+    const writes = await stubBackend(page)
+    await openForm(page)
+
+    // CKEditor builds its interface beside the element it was given, so look
+    // in the component around it. The image button is a file input.
+    const editor = page.locator('.authoring-wysiwyg')
+    await expect(editor.locator('.ck-editor__editable')).toBeVisible()
+    await editor.locator('input[type=file]').first().setInputFiles({
+      name: 'red.png',
+      mimeType: 'image/png',
+      buffer: PNG,
+    })
+
+    // Through the Druxt client, so the token it carries goes with it. Sent
+    // when inserted, not held: there is a backend and somebody signed in.
+    await expect.poll(() => writes.filter((w) => w.url.endsWith('/field_image')).length).toBe(1)
+    const upload = writes.find((w) => w.url.endsWith('/field_image'))
+    expect(upload.url).toBe('http://backend.test/jsonapi/node/article/field_image')
+    expect(upload.authorization).toBe('Bearer stub-token')
+    expect(upload.contentType).toBe('application/octet-stream')
+
+    // The picture points at Drupal, and records the file so Drupal keeps it.
+    const data = () =>
+      page.evaluate(() => document.querySelector('.ck-editor__editable').ckeditorInstance.getData())
+    await expect.poll(data).toContain('data-entity-uuid="uploaded-file-id"')
+    expect(await data()).toContain('src="http://backend.test/sites/default/files/red.png"')
   })
 
   test('a save the backend refuses is explained at the field it points at', async ({ page }) => {
