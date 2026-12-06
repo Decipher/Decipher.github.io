@@ -94,6 +94,21 @@ foreach ($document['deletions'] ?? [] as $deletion) {
   $deletions[$deletion['id']] = TRUE;
 }
 
+// Who suggested this, from the workflow rather than the document. See
+// lib/change-request-attribution.php.
+require_once getenv('DEVTOOLS_DIR') . '/lib/change-request-attribution.php';
+$log = \DecipheredDevTools\change_request_log((string) getenv('SUGGESTED_BY'), (string) getenv('PULL_REQUEST'));
+// A new revision for each save, by the account this runs as, with that log.
+// The entity's owner is left as it is: the suggester did not write the page.
+$attribute = static function ($entity) use ($log): void {
+  if ($entity instanceof \Drupal\Core\Entity\RevisionLogInterface && $entity->getEntityType()->isRevisionable()) {
+    $entity->setNewRevision(TRUE);
+    $entity->setRevisionLogMessage($log);
+    $entity->setRevisionUserId((int) \Drupal::currentUser()->id());
+    $entity->setRevisionCreationTime(\Drupal::time()->getRequestTime());
+  }
+};
+
 // Conflicts before anything is written: the request is refused whole, naming
 // each field, so nothing is half applied. See lib/change-request-conflicts.php.
 require_once getenv('DEVTOOLS_DIR') . '/lib/change-request-conflicts.php';
@@ -247,6 +262,7 @@ foreach ($document['resources'] as $resource) {
     ));
   }
 
+  $attribute($entity);
   $entity->save();
   $applied[empty($new) ? 'updated' : 'created']++;
   unset($new);

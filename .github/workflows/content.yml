@@ -62,7 +62,12 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # Who asked for it, from the event rather than the request document, for
+      # the revision log of everything it saves.
       - name: Apply it
+        env:
+          SUGGESTED_BY: ${{ github.event.pull_request.user.login }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: scripts/apply-change-request.sh
 
       - name: Commit what it became
