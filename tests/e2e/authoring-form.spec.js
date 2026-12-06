@@ -726,3 +726,64 @@ test.describe('the edit form', () => {
     await expect(title).toHaveValue('The staged title')
   })
 })
+
+// Vale in the browser. The stub backend has no Vale module, so these also
+// prove the fallback: the rules come from the copy built into the site.
+test.describe('Vale while editing', () => {
+  // Loading the engine is 22 MB from the local server, once per test.
+  test.slow()
+
+  test('a visitor downloads none of it', async ({ page }) => {
+    const asked = []
+    page.on('request', (request) => {
+      if (/\/vale[-/]/.test(new URL(request.url()).pathname)) asked.push(request.url())
+    })
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await appReady(page)
+    expect(asked).toEqual([])
+  })
+
+  test('a flagged phrase in the body is marked and listed, and goes when fixed', async ({
+    page,
+  }) => {
+    await stubBackend(page)
+    await openForm(page)
+
+    const body = page.locator('.authoring-wysiwyg .ck-editor__main > .ck-editor__editable').first()
+    await body.click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type(' We will delve into it.')
+
+    const field = page.locator('[data-druxt-field="body"]')
+    await expect(field.getByTestId('vale-findings')).toContainText('Decipher.AiTells', {
+      timeout: 60000,
+    })
+    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(1)
+
+    for (let i = 0; i < ' We will delve into it.'.length; i++)
+      await page.keyboard.press('Backspace')
+    await expect(field.getByTestId('vale-findings')).not.toContainText('Decipher.AiTells')
+    await expect(body.locator('.vale-mark').filter({ hasText: 'delve' })).toHaveCount(0)
+  })
+
+  test('a plain title gets a list, and the cart counts it', async ({ page }) => {
+    await stubBackend(page)
+    await openForm(page)
+
+    const title = page.getByTestId('field-input').first()
+    await title.fill('A very short title')
+    const field = page.locator('[data-druxt-field="title"]')
+    await expect(field.getByTestId('vale-finding-warning')).toContainText('Decipher.Very', {
+      timeout: 60000,
+    })
+
+    await page.getByTestId('authoring-stage').click()
+    await expect(page.getByTestId('authoring-stage-message')).toContainText('Staged')
+    // The drawer may already be open on the form; the changes tab is the cart.
+    if (!(await page.getByTestId('authoring-cart').isVisible())) {
+      await page.getByTestId('authoring-cart-toggle').click()
+    }
+    await page.getByTestId('cart-tab-changes').click()
+    await expect(page.getByTestId(`cart-vale-${ARTICLE}`)).toContainText('1 warning')
+  })
+})

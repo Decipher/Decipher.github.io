@@ -187,6 +187,90 @@ export default {
 
   methods: {
     /**
+     * Let Vale's findings be marked in the text.
+     *
+     * Markers, not attributes: they sit over the content without being part of
+     * it, so marking a finding never changes what is saved.
+     */
+    showFindings(editor) {
+      this.findingTitles = {}
+      editor.conversion.for('editingDowncast').markerToHighlight({
+        model: 'vale',
+        view: ({ markerName }) => {
+          const severity = markerName.split(':')[2] || 'suggestion'
+          return {
+            classes: ['vale-mark', `vale-mark--${severity}`],
+            attributes: { title: this.findingTitles[markerName] || '' },
+          }
+        },
+      })
+      this.markFindings(this.findings || [])
+    },
+
+    /**
+     * Mark each of Vale's alerts where it is in the editor.
+     *
+     * Vale reports a line and column in the HTML it was given, which is not a
+     * place in CKEditor's model. The alert's matched text is, so each one is
+     * found by that, in document order: the second alert for "very" marks the
+     * second "very" after the first. A match Vale skipped, inside code for
+     * instance, can put a mark one occurrence early; that is the cost of not
+     * mapping HTML offsets onto the model.
+     */
+    markFindings(alerts) {
+      this.findings = alerts
+      const editor = this.editor
+      if (!editor || !this.findingTitles) return
+
+      const blocks = []
+      const collect = (element) => {
+        for (const child of element.getChildren()) {
+          if (child.is('element') && editor.model.schema.checkChild(child, '$text')) blocks.push(child)
+          else if (child.is('element')) collect(child)
+        }
+      }
+      collect(editor.model.document.getRoot())
+      // Each block's text with one placeholder per inline element, so string
+      // offsets are model offsets.
+      const texts = blocks.map((block) =>
+        Array.from(block.getChildren())
+          .map((child) => (child.is('$text') ? child.data : '\ufffc'))
+          .join('')
+      )
+
+      const sorted = [...alerts].sort((a, b) => a.Line - b.Line || a.Span[0] - b.Span[0])
+      const after = {}
+      editor.model.change((writer) => {
+        for (const marker of Array.from(editor.model.markers.getMarkersGroup('vale'))) {
+          writer.removeMarker(marker)
+        }
+        this.findingTitles = {}
+        sorted.forEach((alert, index) => {
+          const match = alert.Match
+          if (!match) return
+          let [blockIndex, from] = after[match] || [0, 0]
+          for (; blockIndex < blocks.length; blockIndex++, from = 0) {
+            const at = texts[blockIndex].indexOf(match, from)
+            if (at === -1) continue
+            const block = blocks[blockIndex]
+            const name = `vale:${index}:${alert.Severity}`
+            this.findingTitles[name] = `${alert.Message} (${alert.Check})`
+            writer.addMarker(name, {
+              range: writer.createRange(
+                writer.createPositionAt(block, at),
+                writer.createPositionAt(block, at + match.length)
+              ),
+              usingOperation: false,
+              affectsData: false,
+            })
+            after[match] = [blockIndex, at + match.length]
+            break
+          }
+        })
+      })
+    },
+
+    /**
      * How far down the page the editor should treat as the top.
      *
      * CKEditor pins its toolbar to the top of the viewport while you scroll a
@@ -283,6 +367,7 @@ export default {
           this.model = this.outOfEditor(editor.getData())
         })
         this.editor = editor
+        this.showFindings(editor)
       } catch (error) {
         // A toolbar item with no plugin throws here, and so does a plugin that
         // will not load. The textarea stays rather than leaving the author with
@@ -364,3 +449,23 @@ export default {
   },
 }
 </script>
+
+<style>
+/* Vale's findings in the editor. Not scoped: CKEditor renders the text. */
+.vale-mark {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: rgb(var(--c-muted));
+}
+
+.vale-mark--warning,
+.vale-mark--error {
+  text-decoration-color: rgb(var(--c-accent));
+}
+
+.vale-mark--error {
+  text-decoration-thickness: 2px;
+}
+</style>
