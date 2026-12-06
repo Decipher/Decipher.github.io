@@ -11,6 +11,7 @@ import {
   checkAccess,
   findRun,
   openChangeRequest,
+  SUGGESTION_NOTE,
   runIsFinished,
   startBackend,
 } from '../../nuxt/lib/github-client.mjs'
@@ -77,18 +78,28 @@ test('signing in reports who you are and whether you may write', () => {
   })
 })
 
-test('an account that cannot write is told so, by name', async () => {
-  // A valid token with no write access is a signed-in author who cannot do the
-  // one thing signing in was for, so both halves are reported.
+test('an account that cannot write may still suggest, and is told which it is', async () => {
+  // A valid token with no write access is someone who can suggest an edit
+  // from a fork, not someone to turn away. Whether they can write is reported
+  // so the cart can say which they are doing.
   const gh = fakeGitHub({
     overrides: {
-      '/repos/o/r': { ok: true, status: 200, json: async () => ({ permissions: { push: false } }) },
+      '/repos/o/r': {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          full_name: 'o/r',
+          default_branch: 'main',
+          permissions: { push: false },
+        }),
+      },
     },
   })
   const result = await checkAccess({ repository: 'o/r', token: 't', fetch: gh.fetch })
-  assert.equal(result.ok, false)
+  assert.equal(result.ok, true)
   assert.equal(result.login, 'someone')
-  assert.match(result.reason, /cannot write/)
+  assert.equal(result.canWrite, false)
+  assert.equal(result.canStartBackend, false)
 })
 
 test('a rejected token says so rather than reporting a missing repository', async () => {
@@ -359,4 +370,68 @@ test('only a finished run stops the waiting', () => {
   assert.equal(runIsFinished({ status: 'in_progress' }), false)
   assert.equal(runIsFinished({ status: 'completed' }), true)
   assert.equal(runIsFinished(null), false)
+})
+
+test('a suggestion is committed to a fork and opened from it', async () => {
+  let asked = 0
+  const answer = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
+  const gh = fakeGitHub({
+    overrides: {
+      '/repos/o/r/forks': answer({ full_name: 'someone/r' }),
+    },
+  })
+  const fetch = async (url, init = {}) => {
+    const path = url.replace('https://api.github.com', '')
+    // GitHub builds the fork after answering, so the first look finds nothing.
+    if (path === '/repos/someone/r' && (init.method || 'GET') === 'GET') {
+      asked++
+      gh.calls.push({ path, method: 'GET' })
+      return asked === 1
+        ? answer({ message: 'Not Found' }, 404)
+        : answer({ full_name: 'someone/r', owner: { login: 'someone' } })
+    }
+    if (path.startsWith('/repos/someone/r/git/')) {
+      gh.calls.push({
+        path,
+        method: init.method || 'GET',
+        body: init.body && JSON.parse(init.body),
+      })
+      if (path.endsWith('/blobs')) return answer({ sha: 'blob' })
+      if (path.endsWith('/trees')) return answer({ sha: 'tree-sha' })
+      if (path.endsWith('/commits')) return answer({ sha: 'commit-sha' })
+      return answer({ ref: 'refs/heads/x' })
+    }
+    return gh.fetch(url, init)
+  }
+
+  const result = await openChangeRequest({
+    repository: 'o/r',
+    token: 't',
+    exported: EXPORTED,
+    base: 'main',
+    fork: true,
+    fetch,
+    wait: async () => {},
+    now: new Date('2026-12-06T02:30:00Z'),
+  })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.suggested, true)
+  const posts = gh.calls.filter((c) => c.method === 'POST').map((c) => c.path)
+  // Fork, then the commit's pieces in the fork, then the pull request here.
+  assert.deepEqual(posts, [
+    '/repos/o/r/forks',
+    '/repos/someone/r/git/blobs',
+    '/repos/someone/r/git/trees',
+    '/repos/someone/r/git/commits',
+    '/repos/someone/r/git/refs',
+    '/repos/o/r/pulls',
+  ])
+  // The commit sits on this repository's base, which a fork shares.
+  const commit = gh.calls.find((c) => c.path === '/repos/someone/r/git/commits')
+  assert.deepEqual(commit.body.parents, ['base-sha'])
+  const pull = gh.calls.find((c) => c.path === '/repos/o/r/pulls')
+  assert.match(pull.body.head, /^someone:/)
+  assert.ok(pull.body.body.includes(SUGGESTION_NOTE))
+  assert.equal(asked, 2)
 })

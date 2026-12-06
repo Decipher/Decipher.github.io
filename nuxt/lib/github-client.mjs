@@ -51,14 +51,25 @@ export async function checkAccess({ repository, token, workflow, fetch: request 
       call(request, 'https://api.github.com/user', token),
       call(request, apiUrl(repository), token),
     ])
+    // An account that cannot write can still suggest an edit: the pull request
+    // comes from a fork of its own, and a maintainer decides whether it is
+    // applied. So this is a fact to act on, not a refusal.
     if (!canWrite(repo)) {
-      return { ok: false, login: user.login, reason: 'That account cannot write to this repository.' }
+      return {
+        ok: true,
+        login: user.login,
+        repository: repo.full_name,
+        defaultBranch: repo.default_branch,
+        canWrite: false,
+        canStartBackend: false,
+      }
     }
     return {
       ok: true,
       login: user.login,
       repository: repo.full_name,
       defaultBranch: repo.default_branch,
+      canWrite: true,
       // Asked now rather than found out by a button that fails. Someone with
       // Contents and Pull requests can propose a change; starting a backend
       // additionally needs Actions, and most people editing a site will not
@@ -91,6 +102,35 @@ async function canDispatch({ repository, token, workflow, fetch: request }) {
   }
 }
 
+/** What a suggestion from a fork says about how it gets applied. */
+export const SUGGESTION_NOTE = [
+  'Suggested from a fork, by someone who cannot change this repository.',
+  'A maintainer applies it by labelling this pull request `apply-suggestion`.',
+].join(' ')
+
+/**
+ * The author's fork of the repository, made if there is none yet.
+ *
+ * GitHub answers a fork request at once and builds the fork afterwards, so it
+ * is asked for until it answers. A fork shares its parent's objects, which is
+ * why the commit can sit on the parent's base commit.
+ */
+export async function forkOf({ repository, token, fetch: request, wait, tries = 20 }) {
+  const fork = await call(request, `${apiUrl(repository)}/forks`, token, {
+    method: 'POST',
+    body: JSON.stringify({ default_branch_only: true }),
+  })
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await call(request, apiUrl(fork.full_name), token)
+    } catch (error) {
+      if (error.status !== 404) throw error
+      await wait(1500)
+    }
+  }
+  throw new Error('GitHub has not finished making the fork. Try again in a minute.')
+}
+
 /**
  * Commit a change request and open a pull request for it.
  *
@@ -103,13 +143,19 @@ export async function openChangeRequest({
   token,
   exported,
   base,
+  fork = false,
   fetch: request,
   now,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
   const branch = branchName(now)
   const { folder, document } = requestPaths(branch)
 
   try {
+    // Where the commit goes: this repository, or the author's fork of it.
+    const target = fork ? await forkOf({ repository, token, fetch: request, wait }) : null
+    const into = target ? target.full_name : repository
+
     const baseRef = await call(
       request,
       `${apiUrl(repository)}/git/refs/heads/${base}`,
@@ -131,7 +177,7 @@ export async function openChangeRequest({
     // rather than carrying base64 inline.
     const tree = []
     for (const file of exported.files || []) {
-      const blob = await call(request, `${apiUrl(repository)}/git/blobs`, token, {
+      const blob = await call(request, `${apiUrl(into)}/git/blobs`, token, {
         method: 'POST',
         body: JSON.stringify({ content: base64FromDataUrl(file.data), encoding: 'base64' }),
       })
@@ -145,12 +191,12 @@ export async function openChangeRequest({
       content: `${JSON.stringify(requestDocument(exported, folder), null, 2)}\n`,
     })
 
-    const created = await call(request, `${apiUrl(repository)}/git/trees`, token, {
+    const created = await call(request, `${apiUrl(into)}/git/trees`, token, {
       method: 'POST',
       body: JSON.stringify({ base_tree: baseCommit.tree.sha, tree }),
     })
 
-    const commit = await call(request, `${apiUrl(repository)}/git/commits`, token, {
+    const commit = await call(request, `${apiUrl(into)}/git/commits`, token, {
       method: 'POST',
       body: JSON.stringify({
         message: 'chore(content): edits from the site',
@@ -159,7 +205,7 @@ export async function openChangeRequest({
       }),
     })
 
-    await call(request, `${apiUrl(repository)}/git/refs`, token, {
+    await call(request, `${apiUrl(into)}/git/refs`, token, {
       method: 'POST',
       body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commit.sha }),
     })
@@ -167,14 +213,18 @@ export async function openChangeRequest({
     const pull = await call(request, `${apiUrl(repository)}/pulls`, token, {
       method: 'POST',
       body: JSON.stringify({
-        title: 'chore(content): edits from the site',
-        head: branch,
+        title: target
+          ? 'chore(content): an edit suggested from the site'
+          : 'chore(content): edits from the site',
+        // A fork's branch is named with its owner, which is how GitHub tells
+        // it apart from a branch here.
+        head: target ? `${target.owner.login}:${branch}` : branch,
         base,
-        body: pullRequestBody(exported),
+        body: target ? `${pullRequestBody(exported)}\n\n${SUGGESTION_NOTE}` : pullRequestBody(exported),
       }),
     })
 
-    return { ok: true, url: pull.html_url, branch }
+    return { ok: true, url: pull.html_url, branch, suggested: Boolean(target) }
   } catch (error) {
     return { ok: false, reason: error.message }
   }
