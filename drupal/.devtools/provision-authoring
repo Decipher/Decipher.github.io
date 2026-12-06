@@ -169,6 +169,18 @@ foreach ([$scope_id, "authoring_editor", "authoring_administrator"] as $id) {
   $scope = $scopes->load($id);
   $scope = $scope ? $scopes->updateFromStorageRecord($scope, $values) : $scopes->createFromStorageRecord($values);
   $scope->save();
+
+  // A role a scope names must be able to sign in with it: Drupal's consent
+  // step needs "grant simple_oauth codes", and the Druxt authentication guide
+  // asks for "access druxt resources". Granted here as well as in the
+  // committed role, so a backend whose role config came from somewhere else,
+  // such as a rebuild from recipes, can still be signed in to.
+  $role_id = (($values["granularity_configuration"] ?? [])["role"] ?? NULL);
+  if (($values["granularity_id"] ?? NULL) === "role" && $role_id && ($role = \Drupal\user\Entity\Role::load($role_id)) && !$role->isAdmin()) {
+    $role->grantPermission("grant simple_oauth codes");
+    $role->grantPermission("access druxt resources");
+    $role->save();
+  }
 }
 
 $client_id = getenv("OAUTH_CLIENT_ID") ?: \Drupal::service("uuid")->generate();
