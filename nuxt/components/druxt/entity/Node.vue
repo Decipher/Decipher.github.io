@@ -204,23 +204,6 @@ export default {
     druxtPreview: { default: false },
   },
 
-  /**
-   * Fetch this bundle's display modes when the panel is opened.
-   *
-   * Not up front: it is one request per entity on the page otherwise, for a
-   * list most of them will never show.
-   */
-  watch: {
-    async open(now) {
-      if (!now || this.viewModes) return
-      // Drupal's answer if there is a backend to ask, and the build's copy if
-      // not, because editing works without one and a lone "default" is not a
-      // choice. See `configuredViewModes` in nuxt.config.js.
-      const live = await viewModesFor(this.$druxt, this.entity.type)
-      this.viewModes = live.length > 1 ? live : this.bakedViewModes
-    },
-  },
-
   props: {
     entity: { type: Object, default: () => ({}) },
     fields: { type: Object, default: () => ({}) },
@@ -422,6 +405,24 @@ export default {
   },
 
   watch: {
+    /**
+     * Fetch this bundle's display modes when the panel is opened.
+     *
+     * Not up front: it is one request per entity on the page otherwise, for a
+     * list most of them will never show.
+     *
+     * In this block, not one of its own: a component with two `watch` keys
+     * keeps only the second, and this one never ran.
+     */
+    async open(now) {
+      if (!now || this.viewModes) return
+      // Drupal's answer if there is a backend to ask, and the build's copy if
+      // not, because editing works without one and a lone "default" is not a
+      // choice. See `configuredViewModes` in nuxt.config.js.
+      const live = await viewModesFor(this.$druxt, this.entity.type)
+      this.viewModes = live.length > 1 ? live : this.bakedViewModes
+    },
+
     // Leaving edit mode closes any form left open, so the site goes back to
     // being a site rather than keeping a form nobody can see the toggle for.
     editing(on) {
