@@ -114,6 +114,36 @@ export function base64FromDataUrl(dataUrl) {
 }
 
 /**
+ * The change request, with what each edit started from.
+ *
+ * A request is applied later, by a job, to whatever the content has become by
+ * then. Someone may have changed the same field in the meantime, in a session
+ * or in another request, and applying this one would quietly put the old
+ * version back over theirs. So each resource carries the values its changed
+ * fields had when the author began, as JSON:API `meta.before`, and the job
+ * refuses the request when Drupal no longer has those values.
+ *
+ * Field by field rather than by the entity's changed time: two people editing
+ * different fields of one page is not a conflict. New content has nothing to
+ * conflict with, so it carries nothing.
+ */
+export function withBase(exported, entries) {
+  const byKey = {}
+  for (const entry of Object.values(entries || {})) {
+    if (entry && entry.type && entry.id) byKey[`${entry.type}/${entry.id}`] = entry
+  }
+  return {
+    ...exported,
+    resources: (exported.resources || []).map((resource) => {
+      const entry = byKey[`${resource.type}/${resource.id}`] || {}
+      const before = entry.before || {}
+      if (entry.isNew || !Object.keys(before).length) return resource
+      return { ...resource, meta: { ...(resource.meta || {}), before } }
+    }),
+  }
+}
+
+/**
  * The change request document, with the bytes taken out of it.
  *
  * The cart's own export embeds files as data URLs so it can stand alone as a
