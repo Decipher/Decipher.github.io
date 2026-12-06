@@ -205,5 +205,5 @@ test('each edit carries what its fields were, so a later change to them is caugh
   // New content has nothing to conflict with.
   assert.equal(doc.resources[1].meta, undefined)
   assert.equal(doc.resources[2].meta, undefined)
-  assert.equal(doc.version, 1)
+  assert.equal(doc.version, 2)
 })

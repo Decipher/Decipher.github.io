@@ -46,7 +46,13 @@ $document = json_decode((string) file_get_contents($full), TRUE);
 if (!is_array($document) || !isset($document['resources'])) {
   FAIL('%s is not a change request: no `resources`.', $path);
 }
-if (($document['version'] ?? 0) !== 1) {
+// Version 2 carries, for each edit, what its fields held when the author
+// began, and nothing is applied without checking that. A version 1 document
+// predates that check, so it is refused rather than applied unchecked.
+if (($document['version'] ?? 0) === 1) {
+  FAIL('This change request was made before edits were checked against newer content. Make the edit again from the site.');
+}
+if (($document['version'] ?? 0) !== 2) {
   FAIL('Change request version %s is not one this understands.', (string) ($document['version'] ?? 'missing'));
 }
 

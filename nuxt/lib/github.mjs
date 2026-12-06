@@ -134,6 +134,9 @@ export function withBase(exported, entries) {
   }
   return {
     ...exported,
+    // Version 2 is a document whose edits say what they started from. The
+    // job refuses version 1, which never did.
+    version: 2,
     resources: (exported.resources || []).map((resource) => {
       const entry = byKey[`${resource.type}/${resource.id}`] || {}
       const before = entry.before || {}

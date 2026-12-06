@@ -36,12 +36,21 @@ function change_request_conflicts(array $document): array {
 
   $conflicts = [];
   foreach ($document['resources'] ?? [] as $resource) {
-    $before = $resource['meta']['before'] ?? NULL;
-    if (!is_array($before) || $before === [] || isset($deletions[$resource['id']])) {
+    if (isset($deletions[$resource['id']])) {
       continue;
     }
     $entity_type = explode('--', $resource['type'])[0];
     $entity = $repository->loadEntityByUuid($entity_type, $resource['id']);
+    $before = $resource['meta']['before'] ?? NULL;
+    if (!is_array($before) || $before === []) {
+      // New content has nothing to conflict with. An edit to something that
+      // exists, with nothing to check it against, is refused: applying it
+      // unchecked is exactly what this is here to stop.
+      if ($entity && (!empty($resource['attributes']) || !empty($resource['relationships']))) {
+        $conflicts[] = sprintf('%s %s: the request does not say what it was changed from.', $resource['type'], $resource['id']);
+      }
+      continue;
+    }
     if (!$entity) {
       $conflicts[] = sprintf('%s %s no longer exists.', $resource['type'], $resource['id']);
       continue;
@@ -55,11 +64,17 @@ function change_request_conflicts(array $document): array {
         // A relationship: compare which entities it points at, in order.
         $data = is_array($was) && array_key_exists('data', $was) ? $was['data'] : $was;
         $items = $data === NULL ? [] : (array_is_list((array) $data) ? (array) $data : [$data]);
-        $then = array_values(array_map(static fn ($item) => (string) ($item['id'] ?? ''), $items));
+        // Which entities it points at, in order, with the alt and title text
+        // an image carries. Someone changing only an image's alt text is a
+        // change too, and the request would put the old text back.
+        $then = relationship_from_request($was);
         $now = [];
-        foreach ($current->referencedEntities() as $target) {
-          $now[] = (string) $target->uuid();
+        foreach ($current as $item) {
+          if ($item->entity) {
+            $now[] = ['id' => $item->entity->uuid()] + $item->getValue();
+          }
         }
+        $now = relationship_from_values($now);
         if ($then !== $now) {
           $conflicts[] = sprintf('%s %s: %s changed since this edit began.', $resource['type'], $resource['id'], $field);
         }
@@ -76,3 +91,40 @@ function change_request_conflicts(array $document): array {
   }
   return $conflicts;
 }
+
+/**
+ * A relationship as the request gives it: [uuid, alt, title] per item.
+ *
+ * @param mixed $was
+ *   The relationship's JSON:API value, `{data: ...}`, or its data alone.
+ *
+ * @return list<array{string, string, string}>
+ *   One entry per item, in order. A missing alt or title is ''.
+ */
+function relationship_from_request(mixed $was): array {
+  $data = is_array($was) && array_key_exists('data', $was) ? $was['data'] : $was;
+  $items = $data === NULL ? [] : (array_is_list((array) $data) ? (array) $data : [$data]);
+  return array_values(array_map(static fn ($item) => [
+    (string) ($item['id'] ?? ''),
+    (string) (($item['meta'] ?? [])['alt'] ?? ''),
+    (string) (($item['meta'] ?? [])['title'] ?? ''),
+  ], $items));
+}
+
+/**
+ * A relationship as Drupal holds it, in the same shape.
+ *
+ * @param list<array<string, mixed>> $items
+ *   Each item's stored values, with the target's uuid under 'id'.
+ *
+ * @return list<array{string, string, string}>
+ *   One entry per item, in order. A missing alt or title is ''.
+ */
+function relationship_from_values(array $items): array {
+  return array_values(array_map(static fn ($item) => [
+    (string) ($item['id'] ?? ''),
+    (string) ($item['alt'] ?? ''),
+    (string) ($item['title'] ?? ''),
+  ], $items));
+}
+
