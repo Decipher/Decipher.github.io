@@ -14,6 +14,9 @@
  * - a relationship now points somewhere else: a conflict;
  * - the entity is gone: a conflict.
  *
+ * And that the revision log names the suggester GitHub reported, leaving out
+ * anything that is not a GitHub login or a pull request number.
+ *
  * Needs a provisioned site. CI runs it after provisioning.
  *
  * Usage:
@@ -102,8 +105,23 @@ foreach ($pairs as $name => [$was, $now, $same]) {
   $failed += $ok ? 0 : 1;
 }
 
+require_once getenv('DEVTOOLS_DIR') . '/lib/change-request-attribution.php';
+$logs = [
+  'a suggestion' => [['someone', '12'], 'Suggested by @someone in #12.'],
+  'no pull request' => [['someone', ''], 'Suggested by @someone.'],
+  'nobody named' => [['', '12'], 'Applied from a change request in #12.'],
+  'not a login' => [['x; rm -rf', '12 or 1'], 'Applied from a change request.'],
+  'too long a login' => [[str_repeat('a', 40), '12'], 'Applied from a change request in #12.'],
+];
+foreach ($logs as $name => [[$who, $number], $expected]) {
+  $found = \DecipheredDevTools\change_request_log($who, $number);
+  $ok = $found === $expected;
+  echo ($ok ? 'ok    ' : 'FAIL  ') . 'log for ' . $name . ': ' . $found . PHP_EOL;
+  $failed += $ok ? 0 : 1;
+}
+
 if ($failed) {
-  throw new \RuntimeException($failed . ' conflict check(s) failed.');
+  throw new \RuntimeException($failed . ' change request check(s) failed.');
 }
 SCRIPT;
 
@@ -116,6 +134,6 @@ $output = drush('php:script ' . escapeshellarg($script), NULL, $exit_code);
 echo $output;
 
 if ($exit_code !== 0) {
-  FAIL('A change request from older content was not handled as a conflict.');
+  FAIL('A change request was not checked or attributed as it should be.');
 }
-PASS('Change requests from older content are refused.');
+PASS('Change requests from older content are refused, and applied ones name their suggester.');
