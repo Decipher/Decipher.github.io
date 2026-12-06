@@ -20,11 +20,11 @@ import { fileURLToPath } from 'node:url'
 const CONFIG = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'drupal', 'config')
 const NEEDED = ['grant simple_oauth codes', 'access druxt resources']
 
-/** The roles the authoring scopes grant, from `granularity_configuration.role`. */
+/** The roles any scope grants by role, from `granularity_configuration.role`. */
 function scopedRoles() {
   const roles = []
   for (const name of fs.readdirSync(CONFIG)) {
-    if (!/^simple_oauth\.oauth2_scope\.authoring.*\.yml$/.test(name)) continue
+    if (!/^simple_oauth\.oauth2_scope\..+\.yml$/.test(name)) continue
     const text = fs.readFileSync(path.join(CONFIG, name), 'utf8')
     if (!/^granularity_id: role$/m.test(text)) continue
     const role = text.match(/^ {2}role: (\S+)$/m)
