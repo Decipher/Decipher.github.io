@@ -83,10 +83,10 @@
       <!-- Rich text -->
       <AuthoringWysiwyg
         v-else-if="isTypeWysiwyg"
-        ref="wysiwyg"
         v-model="richText"
         :format="richTextFormat"
         :upload="uploadTarget"
+        :vale="valeTarget"
       />
 
       <!-- Select -->
@@ -166,16 +166,11 @@
       />
 
       <!-- What Vale says about the text while it is written, before any save. -->
-      <AuthoringValeFindings
-        v-if="valeFormat && valeEntity"
-        :text="valeText"
-        :format="valeFormat"
-        :entity-type="valeEntity.type"
-        :entity-id="valeEntity.uuid"
-        :field="schema.id"
-        :langcode="valeLangcode"
-        @alerts="onValeAlerts"
-      />
+      <!--
+        Plain text only: formatted text gets the Vale module's own editor
+        plugin, which marks findings in place.
+      -->
+      <AuthoringValeFindings v-if="valePlain && valeTarget" :text="valeText" :target="valeTarget" />
 
       <p v-if="schema.description" class="mt-1.5 text-sm text-muted">{{ schema.description }}</p>
       <p v-if="errorText" class="mt-1.5 text-sm text-accent" data-testid="field-error">
@@ -292,12 +287,6 @@ export default {
   },
 
   methods: {
-    /** Mark Vale's findings in the editor, for formatted text. */
-    onValeAlerts(alerts) {
-      const editor = this.$refs.wysiwyg
-      if (editor && typeof editor.markFindings === 'function') editor.markFindings(alerts)
-    },
-
     /**
      * Attach what rendered HTML cannot carry.
      *
@@ -429,16 +418,29 @@ export default {
       return (this.model || {}).format || undefined
     },
 
+    /** A plain text box Vale may check: a single-line field or a long one. */
+    valePlain() {
+      if (this.isTypeInput && !this.isMultiple && this.schema.type === 'string_textfield') return true
+      return this.schema.type === 'string_textarea'
+    },
+
     /**
-     * How Vale reads this field: formatted text as HTML, prose typed into a
-     * plain box as text, and anything else not at all. The same split the
-     * Vale module makes when it checks a save.
+     * Which field this is, as the Vale module names it, for its checks. Null
+     * outside an entity form. Whether Vale checks it at all is the module's
+     * answer, asked for later.
      */
-    valeFormat() {
-      if (this.isTypeWysiwyg) return 'html'
-      if (this.isTypeInput && !this.isMultiple && this.schema.type === 'string_textfield') return 'txt'
-      if (this.schema.type === 'string_textarea') return 'txt'
-      return null
+    valeTarget() {
+      const entity = this.valeEntity
+      if (!this.authoringForm || !entity || !this.$vale || !this.$vale.available) return null
+      const [entityType, bundle] = String(entity.type).split('--')
+      return {
+        resourceType: entity.type,
+        entityType,
+        bundle: bundle || entityType,
+        field: this.schema.id,
+        id: entity.uuid,
+        langcode: this.valeLangcode,
+      }
     },
 
     valeText() {

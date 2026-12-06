@@ -30,7 +30,7 @@ export const getters = {
       if (!name.startsWith(prefix)) continue
       if (value.status === 'unchecked') counts.unchecked++
       for (const alert of value.alerts || []) {
-        if (alert.Severity in counts) counts[alert.Severity]++
+        if (alert.level in counts) counts[alert.level]++
       }
     }
     return counts
