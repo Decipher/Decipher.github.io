@@ -53,7 +53,7 @@ const PNG = Buffer.from(
  * Returns the writes it received, so a test can assert that staging sent
  * nothing and that committing sent exactly one thing.
  */
-async function stubBackend(page, { answerWrite } = {}) {
+async function stubBackend(page, { answerWrite, answerUpload } = {}) {
   const writes = []
 
   await page.route(`${BACKEND}/**`, async (route, request) => {
@@ -88,6 +88,12 @@ async function stubBackend(page, { answerWrite } = {}) {
         authorization: request.headers().authorization || null,
         bytes: (request.postDataBuffer() || Buffer.alloc(0)).length,
       })
+      // A test can refuse the upload, the way Drupal does when the sign-in
+      // has lapsed or does not reach file uploads.
+      if (answerUpload) {
+        const answer = answerUpload(request)
+        return route.fulfill({ status: answer.status, headers, body: JSON.stringify(answer.body) })
+      }
       return route.fulfill({
         status: 201,
         headers,
@@ -580,6 +586,43 @@ test.describe('the edit form', () => {
       page.evaluate(() => document.querySelector('.ck-editor__editable').ckeditorInstance.getData())
     await expect.poll(data).toContain('data-entity-uuid="uploaded-file-id"')
     expect(await data()).toContain('src="http://backend.test/sites/default/files/red.png"')
+  })
+
+  test('an image the backend refuses is held with the change, not lost', async ({ page }) => {
+    const writes = await stubBackend(page, {
+      answerUpload: () => ({ status: 401, body: { errors: [{ status: '401' }] } }),
+    })
+    await openForm(page)
+
+    const editor = page.locator('.authoring-wysiwyg')
+    await expect(editor.locator('.ck-editor__editable')).toBeVisible()
+    await editor.locator('input[type=file]').first().setInputFiles({
+      name: 'red.png',
+      mimeType: 'image/png',
+      buffer: PNG,
+    })
+
+    // It was tried, with the sign-in, and refused.
+    await expect.poll(() => writes.filter((w) => w.url.endsWith('/field_image')).length).toBe(1)
+
+    // The body keeps the picture as a data URL until the change is sent.
+    const data = () =>
+      page.evaluate(() => document.querySelector('.ck-editor__editable').ckeditorInstance.getData())
+    await expect.poll(data).toContain('src="data:image/png;base64,')
+
+    // Staging carries the bytes with the change, keyed by that data URL. Read
+    // from the cart entry: the resources getter leaves the bytes off, since
+    // they are uploaded on their own when the change is sent.
+    await page.getByTestId('authoring-stage').click()
+    await expect(page.getByTestId('authoring-stage-message')).toContainText('Staged')
+    const staged = await page.evaluate(
+      () => Object.values(window.$nuxt.$store.state.druxtIce.entries)[0]
+    )
+    const held = Object.values(staged.bodyImages || {})
+    expect(held).toHaveLength(1)
+    expect(held[0].name).toBe('red.png')
+    expect(held[0].dataUrl).toMatch(/^data:image\/png;base64,/)
+    expect(staged.attributes.body.value).toContain(held[0].dataUrl)
   })
 
   test('a save the backend refuses is explained at the field it points at', async ({ page }) => {
